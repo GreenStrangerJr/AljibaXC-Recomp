@@ -50,14 +50,16 @@ public static class AljibaXCReleaseScan {
 
 function Get-AljibaXCVersion([string]$Root) {
     $v = (Get-Content (Join-Path $Root "VERSION") -TotalCount 1).Trim()
-    if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "VERSION must be MAJOR.MINOR.PATCH (SemVer), not '$v'" }
+    if ($v -notmatch '^\d+\.\d+\.\d+$' -and $v -notmatch '^\d+\.\d{2}$') { throw "VERSION must be MAJOR.MINOR.PATCH (0.10.1) or MAJOR.NN (1.00, 1.01, ...), not '$v'" }
     return $v
 }
 
-# Android's versionCode for a SemVer version: 0.1.0 -> 1000, 1.2.3 -> 1002003.
+# Android's versionCode: 0.1.0 -> 1000, 1.2.3 -> 1002003; MAJOR.NN counts as
+# MAJOR.NN.0 (1.00 -> 1000000, 1.01 -> 1001000), so it always goes up.
 function Get-AljibaXCVersionCode([string]$Version) {
     $p = $Version.Split('.')
-    return [int]$p[0] * 1000000 + [int]$p[1] * 1000 + [int]$p[2]
+    $patch = if ($p.Count -gt 2) { [int]$p[2] } else { 0 }
+    return [int]$p[0] * 1000000 + [int]$p[1] * 1000 + $patch
 }
 
 # A release is built from a clean checkout, so its source is exactly the tagged commit.

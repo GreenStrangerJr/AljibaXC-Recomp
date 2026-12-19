@@ -1,11 +1,19 @@
 # Changelog
 
-All notable changes to this project. Versions follow
-[Semantic Versioning](https://semver.org/): MAJOR.MINOR.PATCH, and while the
-major version is 0, anything may still change.
+All notable changes to this project. Versions up to 0.10.1 followed
+[Semantic Versioning](https://semver.org/). 1.00 is the first public release;
+from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 
 ## [Unreleased]
 
+## [1.00] - 2026-12-19
+
+First public release. See [docs/releases/v1.00.md](docs/releases/v1.00.md).
+
+- 60 fps: the Item Crash flame follows Richter's hand; Annette's dash in the
+  Stage 7 boss fight no longer moves only half her body; Richter's life bar no
+  longer overshoots when it slides in (and the same for other panels that slide
+  into place).
 - The project's icon (recomp/icon/aljibaxc_icon.png) is in every build: the
   Windows program's icon and window icon, the Linux window icon (the picture is
   also in the Linux package) and the Android launcher icon. Release builds no

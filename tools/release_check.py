@@ -121,8 +121,8 @@ def sums(dist, files):
 
 def version(root):
     v = open(os.path.join(root, "VERSION"), encoding="utf-8").readline().strip()
-    if not re.fullmatch(r"\d+\.\d+\.\d+", v):
-        print(f"VERSION must be MAJOR.MINOR.PATCH (SemVer), not '{v}'", file=sys.stderr)
+    if not (re.fullmatch(r"\d+\.\d+\.\d+", v) or re.fullmatch(r"\d+\.\d{2}", v)):
+        print(f"VERSION must be MAJOR.MINOR.PATCH (0.10.1) or MAJOR.NN (1.00, 1.01, ...), not '{v}'", file=sys.stderr)
         return 1
     print(v)
     return 0
