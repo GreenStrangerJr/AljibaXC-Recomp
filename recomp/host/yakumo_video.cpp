@@ -160,8 +160,7 @@ YakumoVideo::YakumoVideo(psprecomp::Runtime &rt) : rt_(rt) {
         auto &m = rt_.memory();
         ++stats.transfers;
         const std::uint32_t bpp = t.bytes_per_pixel ? t.bytes_per_pixel : 4;
-        renderer_->read_back_framebuffer(t.source, m);
-        std::vector<std::uint8_t> line(std::size_t(t.width) * bpp);
+        renderer_->read_back_framebuffer(t.source, m, t.source_stride, t.source_x, t.source_y, t.width, t.height);        std::vector<std::uint8_t> line(std::size_t(t.width) * bpp);
         for (std::uint32_t y = 0; y < t.height; y++) {
             const std::uint32_t s = t.source + ((t.source_y + y) * t.source_stride + t.source_x) * bpp;
             const std::uint32_t d = t.destination + ((t.destination_y + y) * t.destination_stride + t.destination_x) * bpp;

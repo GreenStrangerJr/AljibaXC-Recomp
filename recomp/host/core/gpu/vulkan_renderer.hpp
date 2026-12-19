@@ -80,7 +80,10 @@ public:
     // framebuffer the renderer drew, finishes the work queued so far and
     // writes that framebuffer back to guest memory, so the copy gets the
     // picture. Waits for the GPU. ALJIBAXC_NO_FB_TEXTURES turns it off.
-    void read_back_framebuffer(std::uint32_t source, GuestMemory &memory);
+    // AljibaXC: `stride`, the transfer's rectangle (x, y, width, height from `source`) select which
+    // framebuffer when several cover it.
+    void read_back_framebuffer(std::uint32_t source, GuestMemory &memory, std::uint32_t stride = 0u,
+        std::uint32_t x = 0u, std::uint32_t y = 0u, std::uint32_t width = 0u, std::uint32_t height = 0u);
     // AljibaXC: writes the framebuffer at exactly `address` back to guest memory
     // (only the guest pixels inside `rect`, x0 y0 x1 y1, when it is not empty).
     // Waits for the GPU.

@@ -3880,7 +3880,21 @@ void VulkanRenderer::Impl::begin_pass(std::uint32_t address, std::uint32_t overw
     if (!target->initialized) {
         // Attachments are loaded, not cleared, so a new target starts undefined:
         // move it into the layouts the render pass expects once.
-        transition(command_buffer, target->color, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        // AljibaXC: with the colour cleared to transparent black first, not whatever the
+        // allocation held: the rows of a framebuffer the game never draws (SotN's PlayStation
+        // buffers are drawn in rows 20-227 only) are read back and copied by the game, so
+        // they must be a defined colour. ALJIBAXC_UNDEFINED_TARGETS=1: as before.
+        static const bool undefined_targets = std::getenv("ALJIBAXC_UNDEFINED_TARGETS") != nullptr;
+        if (!undefined_targets) {
+            transition(command_buffer, target->color, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearColorValue zero{};
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
+            vkCmdClearColorImage(command_buffer, target->color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1u, &range);
+            transition(command_buffer, target->color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        } else {
+            transition(command_buffer, target->color, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        }
         transition(command_buffer, target->depth, VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, depth_aspect());
         target->initialized = true;
@@ -4949,7 +4963,27 @@ VulkanRenderer::Impl::FramebufferTexture VulkanRenderer::Impl::find_framebuffer_
     const std::uint64_t rel_lo = texture_address - best_base, rel_hi = texture_end - best_base;
     const std::size_t i0 = std::min<std::size_t>(words, static_cast<std::size_t>((rel_lo + 255u) / 256u));
     const std::size_t i1 = std::min<std::size_t>(words, static_cast<std::size_t>((rel_hi + 255u) / 256u));
-    if (i1 > i0 && best->words_bad[i1] != best->words_bad[i0]) return {};
+    if (i1 > i0 && best->words_bad[i1] != best->words_bad[i0]) {
+        // AljibaXC: ALJIBAXC_TRACE_FB_TEXTURES: why a texture lying in a target is read from guest
+        // memory instead (the game's memory under it changed since the target was last drawn).
+        static const bool trace_reject = std::getenv("ALJIBAXC_TRACE_FB_TEXTURES") != nullptr;
+        if (trace_reject) {
+            static std::map<std::array<std::uint32_t, 2>, std::uint32_t> shown;
+            std::uint32_t &count = shown[{texture_address, best_base}];
+            if (count++ < 8u) {
+                std::size_t first = i0;
+                while (first < i1 && best->words_bad[first + 1u] == best->words_bad[i0]) ++first;
+                const std::uint32_t at = best_base + static_cast<std::uint32_t>(first) * 256u;
+                std::cout << "[fbtex] frame " << frames << " texture 0x" << std::hex << texture_address
+                          << " NOT taken from target 0x" << best_base << ": " << std::dec
+                          << (best->words_bad[i1] - best->words_bad[i0]) << " of " << (i1 - i0)
+                          << " sampled guest words changed since the target was drawn, first at 0x" << std::hex << at
+                          << " (was 0x" << best->guest_words[first] << ", now 0x"
+                          << (memory.contains(at, 4u) ? memory.load32(at) : 0u) << ")" << std::dec << "\n";
+            }
+        }
+        return {};
+    }
     const std::uint32_t pixel = (texture_address - best_base) / bytes_per_pixel;
     FramebufferTexture found{best, pixel % best->stride, pixel / best->stride};
     if (found.x >= kPspWidth || found.y >= kPspHeight) return {};
@@ -7021,6 +7055,25 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     const Impl::FramebufferTexture framebuffer_source = call.texture.enabled && !call.clear_mode && !no_fb_textures
         ? impl.find_framebuffer_texture(memory, call.texture)
         : Impl::FramebufferTexture{};
+    {   // ALJIBAXC_TRACE_FB_TEXTURES: what a draw sampling the PlayStation page at 040CC000 finds in guest memory
+        static const bool trace_page = std::getenv("ALJIBAXC_TRACE_FB_TEXTURES") != nullptr;
+        static std::uint32_t page_lines = 0u, page_last_frame = 0u;
+        if (trace_page && call.texture.enabled && !call.clear_mode &&
+            GuestMemory::canonical(call.texture.address) == 0x040CC000u && call.texture.buffer_width == 256u &&
+            call.texture.height >= 256u && page_lines < 120u && impl.frames != page_last_frame) {
+            page_last_frame = static_cast<std::uint32_t>(impl.frames);
+            ++page_lines;
+            std::cout << "[fbtex] frame " << impl.frames << " draw samples 040CC000 (" << call.texture.width << "x"
+                      << call.texture.height << ", format " << static_cast<unsigned>(call.texture.format) << "): "
+                      << (framebuffer_source.target != nullptr ? "from a render target" : "decoded from guest memory")
+                      << "; guest words (two pixels) at x=128, rows 4 28 60 100 140 180 220 236:" << std::hex;
+            for (const std::uint32_t row : {4u, 28u, 60u, 100u, 140u, 180u, 220u, 236u}) {
+                const std::uint32_t at = 0x040CC000u + (row * 256u + 128u) * 2u;
+                std::cout << " " << (memory.contains(at, 4u) ? memory.load32(at) : 0u);
+            }
+            std::cout << std::dec << "\n";
+        }
+    }
 
     // Under Fill the game's 480x272 screen is spread over a target of the
     // window's shape, which suits the 3D view the game now draws at that
@@ -7580,26 +7633,66 @@ void VulkanRenderer::write_back_frame(GuestMemory &memory) {
     perf::note_stall(perf::Stall::Store, perf::Clock::now() - store_start);
 }
 
-void VulkanRenderer::read_back_framebuffer(std::uint32_t source, GuestMemory &memory) {
+void VulkanRenderer::read_back_framebuffer(std::uint32_t source, GuestMemory &memory, std::uint32_t stride,
+    std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height) {
     if (impl_) ++impl_->memory_epoch;
     Impl &impl = *impl_;
     static const bool disabled = std::getenv("ALJIBAXC_NO_FB_TEXTURES") != nullptr;
     if (!impl.ready || disabled) return;
+    // AljibaXC: the first target (in address order) whose footprint covers the source was read
+    // back, which is not always the framebuffer the source belongs to: SotN's debris target
+    // at 040CC000 (rows of 256 pixels, 272 of them) reaches 040EE000 and covers the PlayStation
+    // buffers at 040EC000 and 040EC200 (rows of 512), and the screen copies out of those
+    // (Dracula's vortex, the final portrait) read back the wrong target, i.e. nothing at all
+    // (it is too narrow to write back). The target whose rows have the transfer's length and
+    // which starts at the source is preferred, then any with that row length, the one drawn
+    // last first. ALJIBAXC_OLD_READBACK=1: the first, as before.
+    static const bool old_pick = std::getenv("ALJIBAXC_OLD_READBACK") != nullptr;
+    static const bool trace = std::getenv("ALJIBAXC_TRACE_FB_TEXTURES") != nullptr;
     const std::uint32_t wanted = GuestMemory::canonical(source);
-    std::uint32_t found = 0u;
-    bool any = false;
+    std::uint32_t first = 0u, best = 0u;
+    bool any = false, best_any = false;
+    int best_rank = 0;
+    std::uint64_t best_serial = 0u;
     for (const auto &[address, target] : impl.targets) {
         if (!target.initialized || target.guest_words.empty()) continue;
         const std::uint32_t base = GuestMemory::canonical(address);
         const std::uint32_t bytes = target.stride * kPspHeight * framebuffer_bytes_per_pixel(target.format);
-        if (wanted >= base && wanted - base < bytes) {
-            found = address;
+        if (wanted < base || wanted - base >= bytes) continue;
+        if (!any) {
             any = true;
-            break;
+            first = address;
+        }
+        const int rank = (stride == 0u || target.stride == stride) ? (base == wanted ? 3 : 2) : 1;
+        if (!best_any || rank > best_rank || (rank == best_rank && target.draw_serial > best_serial)) {
+            best_any = true;
+            best = address;
+            best_rank = rank;
+            best_serial = target.draw_serial;
         }
     }
     if (!any) return;
-    read_back_target(found, memory);
+    const std::uint32_t found = old_pick ? first : best;
+    std::array<int, 4> rect{0, 0, 0, 0};
+    if (found != first && width != 0u && height != 0u) {
+        // Only the transferred rectangle, in the target's own pixels: the target's other
+        // columns belong to the neighbouring buffer in memory.
+        const Impl::Target &target = impl.targets.at(found);
+        const std::uint64_t pixel = (wanted - GuestMemory::canonical(found)) / framebuffer_bytes_per_pixel(target.format) +
+            static_cast<std::uint64_t>(y) * target.stride + x;
+        const int x0 = static_cast<int>(pixel % target.stride), y0 = static_cast<int>(pixel / target.stride);
+        rect = {x0, y0, std::min(static_cast<int>(kPspWidth), x0 + static_cast<int>(width)),
+            std::min(static_cast<int>(kPspHeight), y0 + static_cast<int>(height))};
+        if (rect[0] >= rect[2] || rect[1] >= rect[3]) return;
+    }
+    if (trace) {
+        static std::map<std::array<std::uint32_t, 2>, std::uint32_t> shown;
+        if (shown[{wanted, found}]++ < 6u)
+            std::cout << "[fbtex] frame " << impl.frames << " block transfer from 0x" << std::hex << wanted << " (rows of "
+                      << std::dec << stride << "): reads back target 0x" << std::hex << found << " (the first covering it was 0x"
+                      << first << (found != first ? ", differs" : "") << ")" << std::dec << "\n";
+    }
+    read_back_target(found, memory, rect);
 }
 
 void VulkanRenderer::write_back_drawn_targets(GuestMemory &memory, std::uint32_t displayed) {
@@ -7745,6 +7838,18 @@ void VulkanRenderer::Impl::store_frame(GuestMemory &memory, const WritebackFrame
     const std::size_t bytes = static_cast<std::size_t>(frame.stride) * kPspHeight * bytes_per_pixel;
     std::uint8_t *out = memory.raw_pointer(frame.address, bytes);
     if (out == nullptr) return;
+    {   // ALJIBAXC_TRACE_FB_TEXTURES: which framebuffer is stored into guest memory, and where
+        static const bool trace_store = std::getenv("ALJIBAXC_TRACE_FB_TEXTURES") != nullptr;
+        static std::map<std::uint32_t, std::uint32_t> stored;
+        if (trace_store) {
+            const std::uint32_t n = stored[frame.address]++;
+            if (n < 4u || n % 600u == 0u)
+                std::cout << "[fbtex] frame " << frames << " stored target 0x" << std::hex << frame.address << std::dec
+                          << " (rows of " << frame.stride << ", format " << frame.format << ") into guest memory, area "
+                          << store_rect[0] << "," << store_rect[1] << "-" << store_rect[2] << "," << store_rect[3]
+                          << " (#" << n << ")\n";
+        }
+    }
     // ALJIBAXC_NO_FAST_STORE converts pixel by pixel into guest memory, as
     // before, instead of a whole row at a time into a buffer the compiler can
     // vectorise; the bytes written are the same.

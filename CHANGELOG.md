@@ -6,6 +6,20 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 
 ## [Unreleased]
 
+## [1.01] - 2026-12-20
+
+Hotfix for 1.00. See [docs/releases/v1.01.md](docs/releases/v1.01.md).
+
+- Symphony of the Night, Dracula fight in the prologue: the room no longer
+  breaks into black blocks and a dotted cyan hatch after his first form, and
+  the picture no longer turns into a hatched plane after his defeat. The
+  game's screen copy read back the wrong framebuffer (a narrower one that lies
+  over the PlayStation screen buffers), so it copied stale memory; and the
+  rows of a framebuffer that the game never draws held undefined data. The
+  right buffer is now read, and new framebuffers start as transparent black.
+- Diagnostics (ALJIBAXC_TRACE_FB_TEXTURES=1) also report which framebuffer a
+  block transfer reads back and which are stored into guest memory.
+
 ## [1.00] - 2026-12-19
 
 First public release. See [docs/releases/v1.00.md](docs/releases/v1.00.md).
