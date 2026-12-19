@@ -1,0 +1,36 @@
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -1899,6 +1899,20 @@
+             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
+         std::cerr << "[psp_recomp " << elapsed << "s] " << message << std::endl;
+     };
++    // Unit size. Each unit is one C++ function, and MSVC silently compiles a
++    // function as large as a 16 KiB unit (4096 instruction words) without
++    // optimisation: registers stay in memory and even std::array::operator[]
++    // is a call (5x the code of an optimised build, and slow). 4 KiB units
++    // compile optimised in about twice the unoptimised time. main()'s default
++    // stays 0x4000 (another patch's context), so that value means "not
++    // given"; PSPRECOMP_UNIT_SPAN overrides it.
++    if (const char *span = std::getenv("PSPRECOMP_UNIT_SPAN"); span != nullptr && *span != '\0') {
++        unit_span_bytes = static_cast<std::uint32_t>(std::stoul(span, nullptr, 0));
++        if (unit_span_bytes == 0u || (unit_span_bytes & 3u) != 0u)
++            throw psprecomp::Error("PSPRECOMP_UNIT_SPAN must be non-zero and 4-byte aligned");
++    } else if (unit_span_bytes == 0x4000u) {
++        unit_span_bytes = 0x1000u;
++    }
+     const auto elf = psprecomp::Elf32Image::from_file(elf_path);
+     psprecomp::GuestMemory memory(elf.required_ram_size(load_base));
+     (void)elf.load_and_relocate(memory, load_base);
+diff --git a/include/psprecomp/runtime.hpp b/include/psprecomp/runtime.hpp
+--- a/include/psprecomp/runtime.hpp
++++ b/include/psprecomp/runtime.hpp
+@@ -316,7 +316,7 @@
+     // the Runtime object avoids vector indirections and repeated size loads on
+     // hot generated call edges. Larger corpora fall back to exact PC dispatch
+     // for indices beyond this conservative capacity.
+-    static constexpr std::size_t kGeneratedUnitFastCapacity = 512u;
++    static constexpr std::size_t kGeneratedUnitFastCapacity = 2048u;
+     std::array<RecompiledFunction, kGeneratedUnitFastCapacity> generated_units_{};
+     // Entry-form companion used by dynamic JR/JALR chains so they can share the
+     // caller's AotFastView instead of rebuilding RAM pointers/limits each unit.

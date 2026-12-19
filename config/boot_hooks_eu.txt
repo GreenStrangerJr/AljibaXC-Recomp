@@ -1,0 +1,74 @@
+# Host hooks in BOOT.BIN's generated code (PSPRECOMP_HOOKS, recomp/patches/04): jumps to
+# these addresses leave through the dispatcher so host code can run there. In order:
+# game_frame's two 60 fps points, func_00039360's tick-2 animation skip (fps60.cpp), and the
+# title OPTIONS screen's and title menu's logic and drawing (RECOMP SETTINGS, END GAME,
+# WALLPAPER, DISPLAY SIZE: native_menu.cpp). One address per line.
+# Europe, ULES00841 v1.03: the addresses the host is written with.
+0x0882DC94
+0x0882DD94
+0x0883D478
+0x0883D47C
+0x08842058
+0x088420EC
+0x0884212C
+0x08842154
+0x0884219C
+0x088421D8
+0x0884223C
+0x08841014
+0x088410BC
+0x088482B8
+0x0884886C
+0x08848BE8
+0x08848C88
+0x08848DF0
+0x0884640C
+0x08847F44
+0x08848068
+0x0884818C
+0x088482B0
+0x088484F8
+0x0884861C
+0x08848740
+0x08848864
+0x08848A24
+0x08848AB8
+0x08848B4C
+0x08848BE0
+0x08843438
+0x0884362C
+0x08843550
+0x088435AC
+0x0884D028
+0x08830468
+0x08830474
+0x08842FEC
+0x0884B948
+0x0884B9A4
+0x0884B07C
+0x0884B0D8
+0x08842B3C
+0x08842BD0
+0x08842C74
+0x08842D70
+0x0884B3C4
+0x0884B60C
+0x0884B73C
+0x0884B840
+# GAME SETTINGS' title on the game's KEY CONFIG screen (optional hooks: native_menu.cpp)
+0x088497B4
+0x088497F0
+# TOUCHSCREEN on GAME SETTINGS (Android: native_menu.cpp, optional): the KEY CONFIG
+# screen's logic (state 0x29E, its light, up/down, the entry opened) and drawing
+# (the third bar's shadows and flames, its label)
+0x088422B4
+0x08842384
+0x08842500
+0x08842564
+0x08849110
+0x0884947C
+0x08849634
+0x088496C8
+0x0884975C
+0x088496D0
+0x088498A0

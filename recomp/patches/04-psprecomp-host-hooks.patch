@@ -1,0 +1,80 @@
+diff -ru a/include/psprecomp/runtime.hpp b/include/psprecomp/runtime.hpp
+--- a/include/psprecomp/runtime.hpp	2026-11-01 14:14:57.895475851 +0000
++++ b/include/psprecomp/runtime.hpp	2026-11-01 14:15:20.449688077 +0000
+@@ -78,6 +78,9 @@
+ class Runtime {
+ public:
+     using RecompiledFunction = void (*)(Runtime &, AllegrexContext &);
++    // The function registered at an address (host hooks use it to continue the
++    // original code after their own work).
++    [[nodiscard]] RecompiledFunction lookup_function(std::uint32_t address) const noexcept;
+     using RecompiledEntryFunction = void (*)(Runtime &, AllegrexContext &, std::uint16_t, GuestMemory::AotFastView &);
+     using HleFunction = std::function<void(Runtime &, AllegrexContext &)>;
+     using NativeFastPath = void (*)(Runtime &, AllegrexContext &);
+@@ -272,7 +275,6 @@
+     using HleLibrary = std::unordered_map<std::uint32_t, HleFunction>;
+ 
+     static std::string hle_key(std::string_view library, std::uint32_t nid);
+-    [[nodiscard]] RecompiledFunction lookup_function(std::uint32_t address) const noexcept;
+     // Dense unit lookup for the production outer dispatcher.  Unlike
+     // lookup_function(), this touches a 512-entry table rather than the
+     // multi-megabyte per-PC table when the PC belongs to a clean generated
+diff -ru a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+--- a/tools/codegen_main.cpp	2026-11-01 14:09:51.613369428 +0000
++++ b/tools/codegen_main.cpp	2026-11-01 14:11:30.332952218 +0000
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "psprecomp/common.hpp"
+ #include "psprecomp/decoder.hpp"
+ #include "psprecomp/codegen_policy.hpp"
+@@ -1819,6 +1820,41 @@
+     return text;
+ }
+ 
++// Host hooks (PSPRECOMP_HOOKS="0x0882DC94,0x0882DD94"): every intra-unit jump to a
++// listed address leaves the unit through the dispatcher instead, so a host
++// function registered at that address runs there (it can continue the original
++// code by entering the unit at the same address).
++std::string apply_host_hooks(std::string text) {
++    static const std::vector<std::string> labels = [] {
++        std::vector<std::string> v;
++        if (const char *e = std::getenv("PSPRECOMP_HOOKS")) {
++            std::string s = e;
++            for (std::size_t a = 0; a < s.size();) {
++                std::size_t b = s.find(',', a); if (b == std::string::npos) b = s.size();
++                if (b > a) {
++                    char buf[16]; std::snprintf(buf, sizeof buf, "%08X", unsigned(std::stoul(s.substr(a, b - a), nullptr, 16)));
++                    v.push_back(buf);
++                }
++                a = b + 1;
++            }
++        }
++        return v;
++    }();
++    // The unit's entry switch ("case N: goto L_x;") is left alone: entering the unit
++    // at a hooked address must run the original code there.
++    for (const auto &l : labels) {
++        const std::string from = "goto L_" + l + ";", to = "{ ctx.pc = 0x" + l + "u; return; }";
++        for (std::size_t p = text.find(from); p != std::string::npos;) {
++            const std::size_t line = text.rfind('\n', p) + 1;
++            const bool entry_case = text.compare(line, 9, "    case ") == 0;
++            if (entry_case) { p = text.find(from, p + from.size()); continue; }
++            text.replace(p, from.size(), to);
++            p = text.find(from, p + to.size());
++        }
++    }
++    return text;
++}
++
+ bool write_text_if_changed(const std::filesystem::path &path, const std::string &text) {
+     if (std::ifstream existing(path, std::ios::binary); existing) {
+         const std::string old((std::istreambuf_iterator<char>(existing)), std::istreambuf_iterator<char>());
+@@ -1988,7 +2024,7 @@
+             ++registered_entries;
+         }
+         out << "}\n} // namespace psprecomp\n";
+-        rewritten_units += write_text_if_changed(path, out.str()) ? 1u : 0u;
++        rewritten_units += write_text_if_changed(path, apply_host_hooks(out.str())) ? 1u : 0u;
+         progress("unit " + std::to_string(unit_number) + "/" + std::to_string(units.size()) + " written");
+     }
+ 

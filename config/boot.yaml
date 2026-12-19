@@ -1,0 +1,62 @@
+# splat config for Castlevania: The Dracula X Chronicles (PSP) - ULES00841 v1.03 (EU) - BOOT.BIN
+# BOOT.BIN = decrypted PRX, sha1 in config/boot.sha1
+options:
+  platform: psp
+  basename: boot
+  base_path: ..
+  target_path: BOOT.BIN
+  compiler: GCC   # MWCC PSP output; spimdisasm has no MWCCPSP mode in this version
+  find_file_boundaries: true
+  asm_path: asm
+  src_path: src
+  build_path: build
+  asset_path: assets
+  ld_script_path: build/boot.ld
+  ld_bss_is_noload: true
+  symbol_addrs_path: config/symbol_addrs.txt
+  undefined_funcs_auto_path: config/undefined_funcs_auto.txt
+  undefined_syms_auto_path: config/undefined_syms_auto.txt
+  create_undefined_funcs_auto: true
+  create_undefined_syms_auto: true
+  disasm_unknown: true
+  rodata_string_guesser_level: 2
+  data_string_guesser_level: 2
+  gp_value: 0x002F5490
+  section_order: [".text", ".data", ".rodata", ".bss"]
+  migrate_rodata_to_functions: false
+  asm_function_macro: glabel
+  asm_jtbl_label_macro: jlabel
+  asm_data_macro: dlabel
+  asm_end_label: endlabel
+  global_vram_start: 0x00000000
+  global_vram_end:   0x004D9F00
+
+segments:
+  - name: elf_header
+    type: bin
+    start: 0x0
+  - name: main
+    type: code
+    start: 0x60
+    vram: 0x0
+    bss_size: 0x1ECA60
+    subsegments:
+      # Carve C files out of this range as functions get decompiled, e.g.
+      #   - [0x060, c, main/init]
+      # Hard boundaries: real linker padding to 16 bytes (see tools/boundaries.py).
+      # 0x60..0xC760 looks like runtime/framework objects; the rest is game code.
+      - [0x60, asm, text_00000000]
+      - [0xA1A0, asm, text_0000A140]
+      - [0xA2A0, asm, text_0000A240]
+      - [0xBEA0, asm, text_0000BE40]
+      - [0xC1A0, asm, text_0000C140]
+      - [0xC2E0, asm, text_0000C280]
+      - [0xC760, asm, game_text]          # 2.2MB, no hard boundaries; see config/boundary_hints.txt
+      - [0x22E6A0, asm, sce_stubs]          # .sceStub.text (syscall stubs)
+      - [0x22ED40, data, sce_lib_tables]    # .lib.ent/.lib.stub/moduleinfo/resident/nid
+      - [0x22FAA0, data, main_data]         # .data (contains some code, see README)
+      - { start: 0x2ED500, type: bss, vram: 0x2ED4A0, name: main_bss }
+  - name: elf_tail                          # .comment, .shstrtab, relocs, section headers
+    type: bin
+    start: 0x2ED500
+  - [0x3882AC]

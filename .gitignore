@@ -1,0 +1,45 @@
+﻿# Never commit game data or anything derived from it:
+# the program is built from each user's own disc image.
+*.iso
+*.ISO
+*.cso
+BOOT.BIN
+EBOOT.BIN
+*.ELF
+*.elf
+*.PRX
+*.prx
+asm/
+assets/
+deps/
+# Build output and local files
+build/
+build-*/
+bin/
+out/
+dist/
+.splache
+config/undefined_*_auto.txt
+config/symbol_addrs.txt
+__pycache__/
+# Runtime files (saves, settings, captures, frame dumps, logs)
+memstick/
+captures/
+settings.ini
+gedump_*.bin
+screenshot_*.png
+*.log
+testruns/
+# Automated tests: recordings, save copies, results (local only)
+/tests/
+# Logs, traces, captures and test output dropped in the project folder
+# (only the folders below hold project files at the top level).
+/*.txt
+/*.zip
+/*.png
+/*.bmp
+/*.raw
+/*.wav
+/test_run/
+/memstick*/
+Thumbs.db

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AljibaXC (a recompilation of Castlevania: The Dracula X Chronicles) for Android. SDL's
+     activity, extended by AljibaXCActivity, loads libSDL3.so and libmain.so (the
+     host, with the compiled game code). Android 10 (API 29) and Vulkan 1.1
+     are required; landscape only. The version comes from build_android.ps1. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.greenstrangerjr.aljibaxc">
+
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <!-- The touch controls' press and release clicks (RadialGamePad's haptics); granted
+         at install, no prompt. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <application android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/AppTheme"
+        android:extractNativeLibs="true"
+        android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:isGame="true"
+        android:appCategory="game">
+        <activity android:name=".AljibaXCActivity"
+            android:label="@string/app_name"
+            android:alwaysRetainTaskState="true"
+            android:launchMode="singleInstance"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="density|layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:preferMinimalPostProcessing="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -1,0 +1,105 @@
+# Changelog
+
+All notable changes to this project. Versions follow
+[Semantic Versioning](https://semver.org/): MAJOR.MINOR.PATCH, and while the
+major version is 0, anything may still change.
+
+## [Unreleased]
+
+- The project's icon (recomp/icon/aljibaxc_icon.png) is in every build: the
+  Windows program's icon and window icon, the Linux window icon (the picture is
+  also in the Linux package) and the Android launcher icon. Release builds no
+  longer need -UseIcon or -NoIcon.
+
+## [0.10.1] - 2026-12-16
+
+See [docs/releases/v0.10.1.md](docs/releases/v0.10.1.md).
+
+- 60 fps: the Stage 3 spear soldier (and any enemy with its skeleton) animates
+  smoothly in its attacks; the Iris cutscene lighting and the Stage 3 water raft
+  ride camera are corrected.
+- The F keys (menu, debug overlay, pause, burst, dump, bug report and
+  screenshot) work only in debug mode (settings.ini `[debug] debug_mode=1`);
+  the 30/60 fps key is gone (the game's settings have it). Alt+Enter still
+  switches window mode.
+- Debug mode: the overlay draws the game's hit boxes (attack red, hurt blue).
+
+## [0.10.0] - 2026-12-14
+
+See [docs/releases/v0.10.0.md](docs/releases/v0.10.0.md).
+
+- The US release (ULUS10277 v1.02, disc and PSN) and the Korean release
+  (ULKS46155 v2.00) run, in the same program as the European one.
+- Android: touch controls (RadialGamePad) and GAME SETTINGS > TOUCHSCREEN.
+- Sound on Android without the former delay; Symphony of the Night at full
+  speed on the Galaxy A55.
+- Much smaller generated code (the Windows program from 945 MB to under
+  200 MB) and faster host code.
+- 60 fps: many corrections for cinematics, bosses, enemies, weapons and
+  effects; newer ones apply only in the stages and areas they were made for.
+- Fixed: a cutscene softlock, a second moon on the Stage 7 bridge, a wall over
+  the Minotaur cinematic (triangles behind the camera are dropped, as the PSP
+  does).
+- Debug mode: frame stepping, warp, saved flags, sub-weapon picker.
+- The build scripts download a fixed version of PSPRecomp.
+- OPTIONS reworked: GAME SETTINGS (was KEY CONFIG / BUTTON CONFIG), DISPLAY
+  (DISPLAY SIZE, SOTN SIZE, window mode, frame rate, aspect ratio), GRAPHICS
+  (WALLPAPER, resolution, scaling, 2D and 3D textures), LANGUAGE (DXC VOICE,
+  ROB VOICE, SOTN VOICE) and EXTRA (was RECOMP SETTINGS: cheats, save file,
+  restore defaults). DISPLAY SIZE and WALLPAPER still show the game's preview.
+  Saves stay as the game writes them: DISPLAY SIZE, WALLPAPER (types 1-6) and
+  DXC VOICE are the game's own options.
+- PSN images of the European release (ULES00841 v1.03) now work: their
+  BOOT.BIN is blank, so the program decrypts their EBOOT.BIN instead (PPSSPP's
+  PrxDecrypter and libkirk). Because libkirk is GPL 3.0 or later, the programs
+  are now distributed under the GPL 3.0; the source stays GPL 2.0 or later.
+- The project is now called **AljibaXC** (it was named after the game, DXC).
+  The program is `AljibaXC.exe` (`AljibaXC` on Linux), the packages
+  `AljibaXC-<version>-...`, the log `aljibaxc.log`, the diagnostic and build
+  variables `ALJIBAXC_*` (were `DXC_*`). The game's VOICE LANGUAGE row still
+  says DXC: there it names the remake, beside ROB and SOTN.
+- Android: a new app ID (`io.github.greenstrangerjr.aljibaxc`), so AljibaXC
+  installs beside the old DXC app instead of updating it. To move your saves,
+  export them in the old app (RECOMP SETTINGS -> SAVE FILE -> EXPORT) and
+  import them in the new one.
+
+## [0.9.1] - 2026-11-27
+
+The first public release: Windows (portable zip), Android (APK) and, new, Linux
+(portable tarball, also for the Steam Deck). See
+[docs/releases/v0.9.1.md](docs/releases/v0.9.1.md).
+
+- Linux release: recomp/linux/release_linux.sh builds in the Steam Runtime
+  "sniper" SDK container, as Yakumo does, so it runs on the Steam Deck. It uses
+  the system's Vulkan loader, so the Vulkan renderer also starts on Wayland
+  desktops (the Steam Deck's Desktop Mode).
+- OPTIONS → DISPLAY SIZE no longer freezes the game when a wallpaper other than
+  TYPE 7 is chosen.
+- Android: no dark dots along sprite edges in Symphony of the Night (Dracula's
+  cape in the prologue, the health bars) and Rondo of Blood.
+- Gamepad: both sticks pressed = frame dump (F11); Back + L + R = bug report
+  (F12), for handhelds without a keyboard.
+- 60 fps: the score that floats up from a money bag rises at 60 fps.
+- RECOMP SETTINGS: SAVES renamed SAVE FILE.
+- WALLPAPER TYPE 7 (black) behind Rondo of Blood and Symphony of the Night
+  (was white in SotN and the previous wallpaper in Rondo).
+- The start-up save notice shows its new text from the first frame.
+- Android: an adaptive launcher icon (fills the launcher's shape). Windows: the
+  program's icon from recomp/android/icon.png when there is one.
+- Android: SAVES → IMPORT and EXPORT work, through the system's folder picker.
+- GRAPHICS: LATENCY, ORIGINAL (default) or ADJUSTED (one frame in flight and
+  the controller read when the game asks, for less input delay).
+
+## [0.1.0] - 2026-11-21
+
+The first release: prebuilt Windows (portable zip) and Android (APK) packages.
+See [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md).
+
+- The program checks the disc image at start and accepts only ULES00841
+  version 1.03 (the version its code was recompiled from).
+- Android: FFmpeg is packed as shared libraries (LGPL).
+- 60 fps: skipping a dialogue no longer flashes one frame of the gameplay view.
+- 60 fps: Dracula's fireballs and orbs move smoothly; Dracula's second form
+  animates at 60 fps.
+- Cheats (renamed from GAME SETTINGS): infinite health, infinite hearts.
+- Rondo of Blood: sharp pixels, and no slowdown from texture uploads.

@@ -1,0 +1,274 @@
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -1164,6 +1164,14 @@
+     return generated_unit_cpp_name(unit) + "_entry";
+ }
+ 
++// PSPRECOMP_SPARSE_ENTRIES=1: only real resume points are unit entries (see
++// sparse_unit_entries); any other address reached at run time is interpreted
++// up to the next entry (Runtime::aot_entry_miss).
++bool g_sparse_entries = false;
++// Fixed cross-unit targets that had no entry id: in sparse mode the generator
++// adds them to the entries and emits again, so none is left.
++std::set<std::uint32_t> g_missing_direct_entries;
++
+ std::string direct_unit_chain_expression(
+     std::uint32_t unit, std::uint32_t target, const std::map<std::uint32_t, std::uint16_t> *direct_entry_ids) {
+     if (direct_entry_ids != nullptr) {
+@@ -1172,6 +1180,7 @@
+             return "rt.invoke_chained_direct<&" + generated_unit_cpp_entry_name(unit) + ", " + std::to_string(unit) +
+                 "u, " + std::to_string(found->second) + "u, " + psprecomp::hex32(target) + "u>(ctx, &aot_mem)";
+         }
++        g_missing_direct_entries.insert(target);
+     }
+     return "rt.invoke_chained_direct<&" + generated_unit_cpp_name(unit) + ", " + std::to_string(unit) +
+         "u>(ctx, &aot_mem)";
+@@ -1228,11 +1237,17 @@
+     const std::map<std::uint32_t, std::uint16_t> *direct_entry_ids{};
+     const std::set<std::uint32_t> *import_stubs{};
+     const std::set<std::uint32_t> *unit_indices{};
++    // Addresses the unit's entry switch accepts; empty = every entry label.
++    // In a sparse-entry corpus the labels stay on every instruction word while
++    // only these are reachable from outside the unit.
++    std::set<std::uint32_t> dispatch_entries{};
+ };
+ 
+ std::string emit_function_source(
+     const GeneratedFunctionInput &function, const psprecomp::GuestMemory &memory, const std::string &cpp_name) {
+     std::ostringstream body;
++    const std::set<std::uint32_t> &dispatch_entries =
++        function.dispatch_entries.empty() ? function.entry_labels : function.dispatch_entries;
+ 
+     // Unit entry dispatch.  A `switch (ctx.pc)` over several hundred sparse
+     // guest addresses compiles to a branch tree, and every outer dispatch pays
+@@ -1242,18 +1257,18 @@
+     // The guarded offset/alignment test keeps the accepted PC set identical to
+     // the exact comparisons it replaces.
+     constexpr std::uint64_t kMaximumDenseSlots = 8192u;
+-    const bool dense_dispatch = !function.entry_labels.empty() &&
+-        (static_cast<std::uint64_t>(*function.entry_labels.rbegin() - *function.entry_labels.begin()) / 4u + 1u) <=
++    const bool dense_dispatch = !dispatch_entries.empty() &&
++        (static_cast<std::uint64_t>(*dispatch_entries.rbegin() - *dispatch_entries.begin()) / 4u + 1u) <=
+             kMaximumDenseSlots;
+-    const std::uint32_t dense_base = function.entry_labels.empty() ? 0u : *function.entry_labels.begin();
++    const std::uint32_t dense_base = dispatch_entries.empty() ? 0u : *dispatch_entries.begin();
+     const std::uint32_t dense_span =
+-        function.entry_labels.empty() ? 0u : (*function.entry_labels.rbegin() - dense_base) + 4u;
++        dispatch_entries.empty() ? 0u : (*dispatch_entries.rbegin() - dense_base) + 4u;
+     const std::string table_name = "kEntryIds_" + cpp_name;
+ 
+     if (dense_dispatch) {
+         std::map<std::uint32_t, std::uint32_t> id_by_label;
+         std::uint32_t next_id = 1u;
+-        for (const auto label : function.entry_labels) id_by_label[label] = next_id++;
++        for (const auto label : dispatch_entries) id_by_label[label] = next_id++;
+ 
+         body << "static const std::uint16_t " << table_name << "[" << (dense_span / 4u) << "] = {";
+         for (std::uint32_t offset = 0u; offset < dense_span; offset += 4u) {
+@@ -1278,11 +1293,13 @@
+             << "[entry_delta >> 2u] : 0u;\n"
+             << "    }\n"
+             << "    switch (entry_id) {\n";
+-        for (const auto label : function.entry_labels) {
++        for (const auto label : dispatch_entries) {
+             body << "    case " << id_by_label[label] << "u: goto L_" << psprecomp::hex32(label).substr(2) << ";\n";
+         }
+         body << "    default:\n"
+-             << "        if (local_transfers == 0u) rt.unsupported(ctx.pc, 0u, \"invalid internal function entry\");\n"
++             << (g_sparse_entries
++                    ? "        if (local_transfers == 0u) { (void)rt.aot_entry_miss(ctx); return; }\n"
++                    : "        if (local_transfers == 0u) rt.unsupported(ctx.pc, 0u, \"invalid internal function entry\");\n")
+              // Local transfers advance local_pc without touching AllegrexContext.
+              // Leaving the unit through this default arm hands control back to the
+              // outer dispatcher, for which ctx.pc is the only statement of where to
+@@ -1303,12 +1320,14 @@
+             << "    std::uint32_t local_transfers = 0u;\n"
+             << "LOCAL_DISPATCH:\n"
+             << "    switch (ctx.pc) {\n";
+-        for (const auto label : function.entry_labels) {
++        for (const auto label : dispatch_entries) {
+             body << "    case " << psprecomp::hex32(label) << "u: goto L_" << psprecomp::hex32(label).substr(2)
+                  << ";\n";
+         }
+         body << "    default:\n"
+-             << "        if (local_transfers == 0u) rt.unsupported(ctx.pc, 0u, \"invalid internal function entry\");\n"
++             << (g_sparse_entries
++                    ? "        if (local_transfers == 0u) { (void)rt.aot_entry_miss(ctx); return; }\n"
++                    : "        if (local_transfers == 0u) rt.unsupported(ctx.pc, 0u, \"invalid internal function entry\");\n")
+              // Local transfers advance local_pc without touching AllegrexContext.
+              // Leaving the unit through this default arm hands control back to the
+              // outer dispatcher, for which ctx.pc is the only statement of where to
+@@ -1905,7 +1924,84 @@
+     for (const auto &range : program.executable_ranges) {
+         for (std::uint32_t pc = range.start; pc + 4u <= range.end; pc += 4u) emitted_pcs.insert(pc);
+     }
+-    const std::set<std::uint32_t> &global_entries = emitted_pcs;
++    //
++    // PSPRECOMP_SPARSE_ENTRIES=1 keeps every word emitted but makes only real resume
++    // points dispatcher entries: analysed function starts and code pointers, the
++    // continuation after every call, the word after every unconditional jump
++    // (usually a function start), fixed jumps and branches into another unit,
++    // the first word of each unit, host hooks and the addresses listed in
++    // PSPRECOMP_ENTRIES. Every other word is an ordinary label, which keeps the
++    // unit's control flow analysable and its entry switch small. An address the
++    // analysis missed still runs: Runtime::aot_entry_miss interprets it up to the
++    // next entry and reports it once, so it can be added to PSPRECOMP_ENTRIES.
++    if (const char *e = std::getenv("PSPRECOMP_SPARSE_ENTRIES")) g_sparse_entries = *e != '\0' && *e != '0';
++    std::set<std::uint32_t> sparse_entries;
++    if (g_sparse_entries) {
++        const auto bucket_of = [&](std::uint32_t pc) { return (pc - executable_base) / unit_span_bytes; };
++        const auto add = [&](std::uint32_t pc) {
++            if (emitted_pcs.contains(pc)) sparse_entries.insert(pc);
++        };
++        const auto add_list = [&](const char *name) {
++            const char *e = std::getenv(name);
++            if (e == nullptr) return;
++            const std::string list = e;
++            for (std::size_t a = 0; a < list.size();) {
++                std::size_t b = list.find(',', a);
++                if (b == std::string::npos) b = list.size();
++                if (b > a) add(static_cast<std::uint32_t>(std::stoul(list.substr(a, b - a), nullptr, 16)));
++                a = b + 1;
++            }
++        };
++        for (const auto &[seed, source] : program.seeds) {
++            (void)source;
++            add(seed);
++        }
++        std::uint32_t previous_bucket = 0xFFFFFFFFu;
++        for (const auto pc : emitted_pcs) {
++            const std::uint32_t bucket = bucket_of(pc);
++            if (bucket != previous_bucket) add(pc); // first word of each unit
++            previous_bucket = bucket;
++            const auto decoded = psprecomp::decode_allegrex(memory.load32(pc));
++            const auto add_if_other_unit = [&](std::uint32_t target) {
++                if (bucket_of(target) != bucket) add(target);
++            };
++            switch (decoded.kind) {
++            case psprecomp::OpcodeKind::J:
++            case psprecomp::OpcodeKind::Jal: {
++                const std::uint32_t target = ((pc + 4u) & 0xF0000000u) | (decoded.target << 2u);
++                add_if_other_unit(target);
++                // After a J the next word is reached only by a jump: usually the
++                // start of another function, which pointers the analysis did not
++                // resolve can reach.
++                add(pc + 8u);
++                break;
++            }
++            case psprecomp::OpcodeKind::Jalr:
++            case psprecomp::OpcodeKind::Jr:
++                add(pc + 8u); // the continuation, or (after JR) the next function
++                break;
++            default:
++                if (is_branch(decoded.kind)) {
++                    const std::uint32_t target =
++                        pc + 4u + static_cast<std::uint32_t>(static_cast<std::int32_t>(decoded.immediate) * 4);
++                    add_if_other_unit(target);
++                    const bool always = decoded.kind == psprecomp::OpcodeKind::Beq && decoded.rs == 0u && decoded.rt == 0u;
++                    if (is_link_branch(decoded.kind) || always) add(pc + 8u);
++                    else add_if_other_unit(pc + 8u);
++                } else if (decoded.has_delay_slot()) {
++                    add_if_other_unit(pc + 8u);
++                } else {
++                    add_if_other_unit(pc + 4u);
++                }
++                break;
++            }
++        }
++        add_list("PSPRECOMP_HOOKS");
++        add_list("PSPRECOMP_ENTRIES");
++        progress("sparse entries: " + std::to_string(sparse_entries.size()) + " of " +
++            std::to_string(emitted_pcs.size()) + " instruction words");
++    }
++    const std::set<std::uint32_t> &global_entries = g_sparse_entries ? sparse_entries : emitted_pcs;
+ 
+     struct Unit {
+         std::uint32_t bucket{};
+@@ -1975,12 +2071,13 @@
+             generated_unit_cpp_name(unit.bucket),
+             executable_base + unit.bucket * unit_span_bytes,
+             unit.instructions,
+-            unit.entries,
++            g_sparse_entries ? unit.instructions : unit.entries,
+             executable_base,
+             chain_units ? unit_span_bytes : 0u,
+             chain_units ? &direct_entry_ids : nullptr,
+             &import_stubs,
+             chain_units ? &unit_indices : nullptr,
++            g_sparse_entries ? unit.entries : std::set<std::uint32_t>{},
+         };
+ 
+         progress("unit " + std::to_string(unit_number) + "/" + std::to_string(units.size()) + " " +
+@@ -2045,6 +2142,13 @@
+         progress("unit " + std::to_string(unit_number) + "/" + std::to_string(units.size()) + " written");
+     }
+ 
++    if (g_sparse_entries && !g_missing_direct_entries.empty()) {
++        std::ostringstream missing;
++        missing << g_missing_direct_entries.size() << " fixed cross-unit targets are not entries:";
++        for (const auto target : g_missing_direct_entries) missing << ' ' << psprecomp::hex32(target);
++        throw psprecomp::Error(missing.str());
++    }
++
+     const std::string registry_function =
+         g_symbol_prefix == "recomp" ? "register_generated_functions" : "register_" + g_symbol_prefix + "_functions";
+     const auto registry_path =
+diff --git a/include/psprecomp/runtime.hpp b/include/psprecomp/runtime.hpp
+--- a/include/psprecomp/runtime.hpp
++++ b/include/psprecomp/runtime.hpp
+@@ -93,6 +93,10 @@
+     const NidRegistry &nids() const noexcept;
+ 
+     void register_function(std::uint32_t address, RecompiledFunction function, std::string name);
++    // Same, out of line: generated registries call this once per entry, and
++    // building the std::string argument at every call site made each call
++    // ~100 bytes of machine code.
++    void register_function(std::uint32_t address, RecompiledFunction function, const char *name);
+     void register_hle(std::string library, std::uint32_t nid, HleFunction function);
+     [[nodiscard]] bool has_function(std::uint32_t address) const;
+     [[nodiscard]] std::size_t function_count() const noexcept;
+@@ -117,6 +121,10 @@
+     // charging guest scheduler work. Used by host render integrations that must
+     // call a pure guest math helper with an isolated stack/context.
+     [[nodiscard]] bool invoke_isolated_aot(std::uint32_t address, AllegrexContext &ctx);
++    // A generated unit of a sparse-entry corpus (PSPRECOMP_SPARSE_ENTRIES) was
++    // entered at ctx.pc, which is not one of its entries: interpret from there up
++    // to the next registered address. Each such address is reported once.
++    bool aot_entry_miss(AllegrexContext &ctx);
+     // Profiles may register native replacements for selected guest functions.
+     // Generated profile code can call this API without putting game-specific
+     // addresses or implementations in the reusable runtime.
+diff --git a/src/runtime.cpp b/src/runtime.cpp
+--- a/src/runtime.cpp
++++ b/src/runtime.cpp
+@@ -420,6 +420,10 @@
+     return nids_;
+ }
+ 
++void Runtime::register_function(std::uint32_t address, RecompiledFunction function, const char *name) {
++    register_function(address, function, std::string(name));
++}
++
+ void Runtime::register_function(std::uint32_t address, RecompiledFunction function, std::string name) {
+     if (!function) throw Error("Attempted to register a null recompiled function");
+     functions_[address] = FunctionEntry{function, std::move(name)};
+@@ -1113,6 +1117,18 @@
+     return stop_reason_;
+ }
+ 
++bool Runtime::aot_entry_miss(AllegrexContext &ctx) {
++    const std::uint32_t pc = ctx.pc;
++    static std::unordered_map<std::uint32_t, std::uint64_t> misses;
++    if (++misses[pc] == 1u) {
++        std::cerr << "[aot] " << hex32(pc) << " is not an entry of its generated unit; interpreting up to the next entry"
++                  << std::endl;
++    }
++    if (run_interpreter_fallback(ctx)) return true;
++    unsupported(pc, 0u, "invalid internal function entry");
++    return false;
++}
++
+ void Runtime::unsupported(std::uint32_t pc, std::uint32_t instruction, const std::string &reason) {
+     // Overlaid code can make a previously generated address invalid. Give the
+     // profile a chance to replace it and resume at the same guest PC.

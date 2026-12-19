@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Interfaces the platform layer implements (null versions for headless runs).
+#pragma once
+#include <cstdint>
+
+namespace aljibaxc {
+struct VideoBackend {
+    virtual ~VideoBackend() = default;
+    virtual void ge_command(std::uint32_t pc, std::uint32_t cmd, std::uint32_t data) { (void)pc; (void)cmd; (void)data; }
+    virtual void list_done() {}
+    // A display list (re)starts running: the CPU may have written guest memory since.
+    virtual void list_resumed() {}
+    // sceDisplaySetFrameBuf changed the shown buffer (the game flipped), at the moment it did.
+    virtual void flip(std::uint32_t fb, std::uint32_t width, std::uint32_t fmt) { (void)fb; (void)width; (void)fmt; }
+    virtual void present(std::uint32_t fb, std::uint32_t width, std::uint32_t fmt) { (void)fb; (void)width; (void)fmt; }
+};
+struct AudioBackend {
+    virtual ~AudioBackend() = default;
+    // Frames still queued for playback on a channel, or -1 if the backend does
+    // not play in real time (then blocking output is paced by the clock).
+    virtual long queued_frames(int ch) { (void)ch; return -1; }
+    virtual void output(int ch, const std::int16_t *samples, std::uint32_t count, bool stereo, int vol_l, int vol_r) {
+        (void)ch; (void)samples; (void)count; (void)stereo; (void)vol_l; (void)vol_r;
+    }
+};
+struct InputBackend {
+    virtual ~InputBackend() = default;
+    virtual std::uint32_t buttons(std::uint32_t frame) = 0;
+    virtual void sticks(std::uint8_t &lx, std::uint8_t &ly) { lx = 128; ly = 128; }
+};
+VideoBackend &video();
+AudioBackend &audio();
+InputBackend &input();
+void set_backends(VideoBackend *v, AudioBackend *a, InputBackend *i);
+}  // namespace aljibaxc

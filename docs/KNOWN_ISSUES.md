@@ -1,0 +1,134 @@
+# Known issues
+
+Open problems and gaps, with what is known. Move an entry to REGRESSIONS.md or
+RESEARCH.md when it is fixed or explained.
+
+## Open
+
+| Issue | Platforms | What is known |
+|---|---|---|
+| No controller in Desktop Mode, keyboard only | Linux (Steam Deck) | Deck's controls act as keyboard/mouse in Desktop Mode unless Steam starts the program; external controllers did not work either (not investigated). Game Mode works |
+| LATENCY ADJUSTED at 4X choppy | Linux (Steam Deck Desktop Mode, Wayland) | 2026-11-26: 58-119 of 120 vblanks shown, present 6-8 ms, yet GPU 3-5 ms and CPU ~9 ms per frame; cause unconfirmed. Needs a replay comparison (docs/PERFORMANCE.md) |
+| Windows: icon not embedded (old) | Windows | 2026-11-27: the old icon.png build left the exe without an icon (ExtractIconEx: 0). 2026-12-19: icon now recomp/icon/aljibaxc_icon.png in every build; check the built exe with ExtractIconEx before closing |
+| About 4 s at 30 fps after the save screen loads | Linux (Steam Deck); others unchecked | `gap 2/2` in every Deck run, outside gameplay; not investigated |
+| Some enemies move at 30 fps in 60 fps mode | all | Draw-driven motion; not investigated per enemy |
+| Android performance hints off | Android | Need a frame-rate-dependent target and device measurements |
+| PSPRecomp, vcpkg and the sniper SDK image not pinned | build | Cloned at their default branch, SDK image `:latest` (Yakumo pins it by digest): two builds of one commit may differ |
+| `recomp/README.md` "Known gaps" section is historical | docs | Many items listed there are done; trust code and this file |
+| Stage 5 cutscene where Death appears: a flying skull clips into the camera for a few pictures | Linux replay, user's report_021 | The torn shape is in the real frames too, so the in-betweens do not make it; not compared with a PSP or PPSSPP |
+| 60 fps: red skeleton death, one limb spread a little in the first in-between (report_028) | Linux replay | Minor; not traced |
+
+## 60 fps, per stage (user's play-through, 2026-12-03)
+
+A ' after the stage number is the game's own mark for an alternate stage. Each entry
+still needs reproducing (a recording replayed on Claude's side)
+before anything is said about its cause.
+
+| Stage | Issue |
+|---|---|
+| 2' | Sword skeleton: head comes off while it jumps; its sword effect looks broken |
+| 2' | Big shield knight: the same broken sword effect |
+| 2', 5' | Peeping eye: its tail moves at 30 fps |
+| 3' | First miniboss: broken death animation |
+| 3' | Stage boss: its cutscene is wonky, with 60 fps problems |
+| 4' | Water ride animated at 30 fps |
+| 4' | Carmilla: her darkness effect flickers |
+| 5' | Red enemy with the spike ball: death animation at 30 fps |
+| 5' | Flying skeleton moves at 30 fps |
+| 5' | Hydra heads: need a closer look |
+
+Parked as the game's own: stage 0 horses' hind legs twist (also at 30 fps); Death's
+green spawn glow dimmer in extra frames (tick-2 state; not critical); stage 6, the door
+before Shaft's room shows a short pale bar through the wall near its top (the same on
+original hardware, user 2026-12-13).
+
+Open, minor (60 fps): a thing placed only by real frames that stops while moving can be
+drawn past its stop for one in-between picture. Where the second tick was moving it until
+then, it is now left in place (the bridge's chain and ball, below).
+
+Open (60 fps, user 2026-12-13, second play-through):
+- Shaft's two green orbs (report_023, report_032; stage 10 area 89): fixed, seen by the
+  user on a PC 2026-12-14 (SHAFT_ORBS).
+- Crow feathers (report_015): fixed, seen by the user on a PC 2026-12-14. Still uneven:
+  the first in-between picture after they appear, and a sharp change of direction right
+  after the kill (nothing in the history foretells it).
+- Holy Water flames crawling in jerks (report_019): fixed, seen by the user 2026-12-14.
+- Possible: Death's scythe bones are read at task+0x320; the game can keep a task's data
+  apart from the task (see RESEARCH, sub-weapon data). Not seen to fail.
+
+- Stage 2 bridge cinematic, the chain and ball past their landing for one picture
+  (report_000 f116): fixed, seen by the user on a PC 2026-12-14. It was the in-between
+  picture, not a real one as noted before (ALJIBAXC_FPS60_TICK2_STOP).
+
+Open (60 fps, user 2026-12-14, Stage 7 = game stage 11; Stage 8 showed nothing). Recordings
+rec-test-085052, 085207 (rooms 96, 97) and 085326 (room 99):
+- report_025, bridge (area 90): two moons (logic op NOOP, RESEARCH). Fixed, seen by the
+  user on a PC 2026-12-14.
+- report_034, bridge: the moon shaking while the camera moves. Placed on screen in the
+  in-between (ALJIBAXC_FPS60_BACKDROP). Fixed, seen by the user on a PC 2026-12-14.
+- report_027: the big knight's sword missing for one in-between (NEW_MODELS). Fixed, seen
+  by the user on a PC 2026-12-14 (ALJIBAXC_FPS60_KEEP_NEW_MODEL, all of stage 11).
+
+Open (60 fps, user 2026-12-14, alternate stages):
+- Stage 4' boss summoning (game stage 5 area 47, report_001, report_002): glyphs gone
+  from single in-betweens and jumping past the gathering point; then, on the user's PC
+  build (report_005), standing still in every in-between of the rush. Fixed, seen by the
+  user on a PC 2026-12-14 (ALJIBAXC_FPS60_GLYPHS).
+- Stage 3' stream splash (area 25, report_000): soft mist puffs and a wider splash for one
+  picture. Fixed, seen by the user on a PC 2026-12-14 (ALJIBAXC_FPS60_LAST_AGE). The same
+  particles are used elsewhere; the rule is limited to this area so far.
+- Stage 4' Iris cutscene (game stage 7 area 65, report_007 b286): the first picture of the
+  new shot has the old shot's lighting. The old shot is now kept for that picture
+  (ALJIBAXC_FPS60_SHOT_HOLD); confirmed on Windows, not yet tried on Android or Linux.
+- Stage 4' raft ride (game stage 7 areas 66 and 68, reports 008 and 010): choppy, the
+  scenery in uneven short/long steps. Cause: the predicted next camera (one run of the
+  game's camera update) is capped near 25 units where the camera moves 30-60 a frame,
+  so the extra frame sat about 0.65 of the way. Fixed for those areas by carrying the
+  last real step on (ALJIBAXC_FPS60_RIDE_CAM=0 for the old way); to be tested on a PC.
+  Still choppy after that (user, 2026-12-15): the 3D views' rotation was already the next
+  frame's in the extra frame (the orbit turns in tick 2 only), 8-18 px off; RIDE_CAM now
+  also puts those views half a real step on (matrix pass). To be tested on a PC. Pickups
+  and foam quads (world-space vertices) may still lag in the extra frame.
+- Stage 3 area 26 (report_012), fix built, to test on PC: the spearman's (19 nodes, 13
+  motions; also in other stages) upward thrust had uneven in-between frames. It is now drawn
+  one real frame late by the bone pass (ALJIBAXC_FPS60_SPEAR_LATE=0 for the game's pose);
+  see RESEARCH 2026-12 Item Crash flames and the spearman.
+
+## Parked (decided not now)
+
+- Stage 7, Annette's bats as they are sent up (report_029, area 99; user parked
+  2026-12-14): undetermined whether the recompilation or the game's own. Not reproduced:
+  in the replay of rec-test-085326 their bones are half way and the report's frame pacing
+  is steady. Not compared with PPSSPP.
+- Stage 6 start, the level showing for one picture between two black NOW LOADING pictures
+  (report_039 b127, a real frame, vblank 1002 to 1005; also report_012, RESEARCH; user
+  parked 2026-12-14, it may happen in another stage). In the same run Richter's line in
+  Shaft's cinematic would not advance; neither happened again. No cause found.
+
+- 60 fps, Stage 7 skeleton hound and golden skeleton deaths (report_026, 028; user parked
+  2026-12-14, unknown whether they are real faults). The hound's spinning pieces are only
+  approximately half way in the in-between (RESEARCH).
+
+- Shaft's fireball and trail (report_013, report_021), parked by the user 2026-12-14:
+  better with BALL_CORE, still not right; hard to put into words. The user has footage of
+  it on PPSSPP to compare with. Flames that jump to new places each real frame stay at
+  30 fps.
+- Breaking a candle post (report_015 b277, rec-test-212650, v1933), dropped by the user
+  2026-12-13: one picture has the post gone, the flame falling and no pieces yet; a
+  --fps30 replay and a PSP do not show it. It is the in-between picture (the whip in it
+  is half way), not the real one as noted before. The hit is processed on a first tick
+  (+0xA8 of the post's task turns 60); likely the post's draw data is changed before the
+  in-between list runs (not confirmed). Repeating the real picture when the task breaks
+  was tried and did not trigger on the right frame; removed.
+- Stage 2 bridge cinematic, the game's own (user checked on a PSP frame by frame,
+  2026-12-13): Richter shows for one frame before the bridge, and the bridge darts up for
+  one frame (report_000 f097-f098, real frames). To fix or improve once the 60 fps bugs
+  are done.
+- 60 fps, Stage 3 falling candle: the flame tail is accepted (user, 2026-12-12: very like
+  30 fps) but may be improved much later; a few particles can still be off half way (see
+  RESEARCH, "A falling candle's flame").
+- Run-ahead (latency); HD textures on Android; US and Korean releases: less tested than Europe (60 fps scene corrections, Korean text).
+- Matching C decompilation of BOOT.BIN (scaffold in decomp/, assembly-only
+  today; needs MWCC PSP 2.4.1.01): could later replace hot or modded functions
+  with native C. lemiur/Game-Decompilation-Skill-For-Claude (CC BY 4.0) fits
+  that work as a separate skill set.

@@ -1,0 +1,33 @@
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -2017,10 +2017,27 @@
+                 << psprecomp::hex32(generated_unit.address) << "u, " << unit_span_bytes << "u, &" << generated_unit.name
+                 << ", &" << generated_unit_cpp_entry_name(unit.bucket) << ");\n";
+         }
++        // Consecutive entries are registered by one loop instead of one call
++        // each: an inlined register_function call (its std::string argument
++        // included) is ~100 bytes of machine code, and with every instruction
++        // word an entry the unrolled calls made up most of each unit's code.
++        // The runtime sees the same calls in the same order.
++        std::map<std::uint32_t, std::uint32_t> run_end; // first entry of a run -> one past its last
++        for (const auto label : unit.entries) {
++            if (!run_end.empty() && std::prev(run_end.end())->second == label) std::prev(run_end.end())->second = label + 4u;
++            else run_end.emplace(label, label + 4u);
++        }
+         for (const auto label : unit.entries) {
+             // The runtime treats names starting with recomp_unit_ as chainable.
+-            out << "    runtime.register_function(" << psprecomp::hex32(label) << "u, &" << generated_unit.name
+-                << ", \"recomp_unit_" << generated_unit.name << "\");\n";
++            const auto run = run_end.find(label);
++            if (run != run_end.end() && run->second - label == 4u) {
++                out << "    runtime.register_function(" << psprecomp::hex32(label) << "u, &" << generated_unit.name
++                    << ", \"recomp_unit_" << generated_unit.name << "\");\n";
++            } else if (run != run_end.end()) {
++                out << "    for (std::uint32_t pc = " << psprecomp::hex32(label) << "u; pc != "
++                    << psprecomp::hex32(run->second) << "u; pc += 4u)\n        runtime.register_function(pc, &"
++                    << generated_unit.name << ", \"recomp_unit_" << generated_unit.name << "\");\n";
++            }
+             ++registered_entries;
+         }
+         out << "}\n} // namespace psprecomp\n";

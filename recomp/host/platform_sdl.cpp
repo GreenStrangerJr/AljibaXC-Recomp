@@ -1,0 +1,440 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// SDL3 platform layer: window, frame presentation, keyboard and gamepad input.
+#include "platform_sdl.hpp"
+#include <cstdlib>
+#include <string>
+#include <random>
+#include <filesystem>
+#include "postfx.hpp"
+#include "settings.hpp"
+#include "paths.hpp"
+#include "png.hpp"
+#include "audio_out.hpp"
+#include <vector>
+#include <SDL3/SDL.h>
+#ifdef __ANDROID__
+#include "platform/android_jni.hpp"
+#include "platform/android_touch.hpp"
+#endif
+#include <algorithm>
+#include <cstdio>
+#ifdef ALJIBAXC_WINDOW_ICON
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_NO_STDIO
+#define STB_ONLY_PNG
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+extern const unsigned char kAljibaXCWindowIcon[];   // recomp/icon/aljibaxc_icon.png (window_icon_data.cpp, made by CMake)
+extern const unsigned long kAljibaXCWindowIconSize;
+#endif
+
+namespace aljibaxc {
+
+// The window's icon (title bar, taskbar, Alt+Tab) from the picture built into the program.
+static void set_window_icon(SDL_Window *w) {
+#ifdef ALJIBAXC_WINDOW_ICON
+    int iw = 0, ih = 0, n = 0;
+    unsigned char *px = stbi_load_from_memory(kAljibaXCWindowIcon, int(kAljibaXCWindowIconSize), &iw, &ih, &n, 4);
+    if (!px) { std::fprintf(stderr, "[sdl] window icon: not decoded\n"); return; }
+    if (SDL_Surface *s = SDL_CreateSurfaceFrom(iw, ih, SDL_PIXELFORMAT_RGBA32, px, iw * 4)) {
+        if (!SDL_SetWindowIcon(w, s)) std::fprintf(stderr, "[sdl] window icon: %s\n", SDL_GetError());
+        SDL_DestroySurface(s);          // SDL copies the picture into the window's icon
+    }
+    stbi_image_free(px);
+#else
+    (void)w;
+#endif
+}
+
+#define WIN static_cast<SDL_Window *>(window_)
+#define REN static_cast<SDL_Renderer *>(renderer_)
+#define TEX static_cast<SDL_Texture *>(texture_)
+#define PAD static_cast<SDL_Gamepad *>(pad_)
+
+bool SdlAudio::init() {
+    int rate = 44100;                                   // the game's (the channels' streams convert)
+#ifdef __ANDROID__
+    // The device at the system output's own rate and buffer size (AudioManager), and its
+    // low-latency mode (settings.ini android_low_latency): at 44.1 kHz on a 48 kHz output,
+    // in the power-saving mode with 1024-frame buffers, the sound came a fraction of a
+    // second late (user, both devices; PPSSPP was on time). Desktop: as before.
+    const core::android::AudioOutput out = core::android::audio_output();
+    if (out.rate >= 8000 && out.rate <= 192000) rate = out.rate;
+    const int frames = settings().android_audio_frames > 0 ? settings().android_audio_frames : out.frames;
+    SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, settings().android_low_latency ? "1" : "0");
+    if (frames > 0) SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(frames).c_str());
+    else SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
+    std::fprintf(stderr, "[sdl] audio output: system rate %d Hz, buffer %d frames; asking %d Hz, %d frames, low latency %s\n",
+                 out.rate, out.frames, rate, frames, settings().android_low_latency ? "on" : "off");
+#endif
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { std::fprintf(stderr, "[sdl] audio init: %s\n", SDL_GetError()); return false; }
+    SDL_AudioSpec spec{SDL_AUDIO_S16LE, 2, rate};
+    dev_ = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+    if (!dev_) { std::fprintf(stderr, "[sdl] audio device: %s\n", SDL_GetError()); return false; }
+    SDL_AudioSpec got{};
+    int got_frames = 0;
+    SDL_GetAudioDeviceFormat(dev_, &got, &got_frames);
+    // A device at another rate than the game's 44.1 kHz: each channel's stream resamples,
+    // and the resampler keeps its last few input frames back until more come (SDL keeps
+    // the right-hand padding of an unflushed stream). They are not "still to play": a
+    // channel the game waits to drain (sceAudioGetChannelRestLength 0, before LoadExec)
+    // would wait forever (Android at 48 kHz: black screen starting RoB or SotN). How many:
+    // measured once on a stream like the channels' (SDL's resampler, not a guess).
+    held_ = 0;
+    if (got.freq > 0 && got.freq != 44100) {
+        const SDL_AudioSpec game{SDL_AUDIO_S16LE, 2, 44100}, device{SDL_AUDIO_S16LE, 2, got.freq};
+        if (SDL_AudioStream *probe = SDL_CreateAudioStream(&game, &device)) {
+            std::vector<std::int16_t> in(2 * 4096, 0), out(2 * 8192);
+            SDL_PutAudioStreamData(probe, in.data(), int(in.size() * 2));
+            while (SDL_GetAudioStreamData(probe, out.data(), int(out.size() * 2)) > 0) {}
+            held_ = std::max(0, SDL_GetAudioStreamQueued(probe) / 4);
+            SDL_DestroyAudioStream(probe);
+        }
+    }
+    std::fprintf(stderr, "[sdl] audio driver %s: %d Hz, %d channels, %d frames per buffer; converter keeps %ld frames\n",
+                 SDL_GetCurrentAudioDriver(), got.freq, got.channels, got_frames, held_);
+    return true;
+}
+
+void SdlAudio::shutdown() {
+    for (auto &s : streams_) if (s) { SDL_DestroyAudioStream(static_cast<SDL_AudioStream *>(s)); s = nullptr; }
+    if (dev_) SDL_CloseAudioDevice(dev_);
+    dev_ = 0;
+}
+
+void SdlAudio::output(int ch, const std::int16_t *samples, std::uint32_t count, bool stereo, int vol_l, int vol_r) {
+    if (!dev_ || ch < 0 || ch >= 8) return;
+    if (!streams_[ch]) {
+        SDL_AudioSpec spec{SDL_AUDIO_S16LE, 2, 44100};          // the game's; binding sets the device's side
+        auto *st = SDL_CreateAudioStream(&spec, &spec);
+        if (!st || !SDL_BindAudioStream(dev_, st)) return;
+        streams_[ch] = st;
+    }
+    std::vector<std::int16_t> out;
+    to_stereo(samples, count, stereo, vol_l, vol_r, out);
+    SDL_PutAudioStreamData(static_cast<SDL_AudioStream *>(streams_[ch]), out.data(), int(out.size() * 2));
+}
+
+long SdlAudio::queued_frames(int ch) {
+    if (!dev_ || ch < 0 || ch >= 8 || !streams_[ch]) return -1;
+    auto *st = static_cast<SDL_AudioStream *>(streams_[ch]);
+    const long q = std::max(0L, long(SDL_GetAudioStreamQueued(st)) / 4 - held_);   // stereo s16; held_: init()
+    // A device that stops taking audio (seen on Android) would make every
+    // blocking output wait for a queue that never drains, and the game waits on
+    // its sound threads: the queue is dropped once it has not gone down for half
+    // a second, so the game goes on (silently until the device plays again).
+    static std::uint64_t since[8]{}; static long lowest[8]{};
+    const std::uint64_t now = SDL_GetTicks();
+    if (q <= 0 || q < lowest[ch] || !since[ch]) { lowest[ch] = q; since[ch] = now; return q; }
+    if (now - since[ch] > 500 && q > 8192) {
+        std::fprintf(stderr, "[sdl] audio ch%d: the device took nothing for %llu ms (%ld frames queued): dropped\n",
+                     ch, (unsigned long long)(now - since[ch]), q);
+        SDL_ClearAudioStream(st);
+        lowest[ch] = 0; since[ch] = now;
+        return 0;
+    }
+    return q;
+}
+
+std::uint64_t SdlAudio::queued_bytes() const {
+    std::uint64_t n = 0;
+    for (auto *s : streams_) if (s) n += std::uint64_t(SDL_GetAudioStreamQueued(static_cast<SDL_AudioStream *>(s)));
+    return n;
+}
+
+bool SdlPlatform::attach(void *window) {
+    if (!window) return false;
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) std::fprintf(stderr, "[sdl] gamepads unavailable: %s\n", SDL_GetError());
+    // Exclusive fullscreen: SDL minimizes the window when it loses focus, and
+    // on Windows a click on the taskbar button brought it back for a moment
+    // before it minimized again. It stays up instead (Alt+Tab still leaves it).
+    SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+    window_ = window; owns_window_ = false;
+    set_window_icon(WIN);
+    renderer_ = nullptr; texture_ = nullptr;
+    std::fprintf(stderr, "[sdl] video driver %s, window from the Vulkan renderer\n", SDL_GetCurrentVideoDriver());
+    apply_display_settings();                 // window_mode / window_scale on the Vulkan window
+    return true;
+}
+
+bool SdlPlatform::init(int scale, const char *title) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+        std::fprintf(stderr, "[sdl] init failed: %s\n", SDL_GetError());
+        return false;
+    }
+    window_ = SDL_CreateWindow(title, 480 * scale, 272 * scale, SDL_WINDOW_RESIZABLE);
+    if (!window_) { std::fprintf(stderr, "[sdl] window: %s\n", SDL_GetError()); return false; }
+    set_window_icon(WIN);
+    renderer_ = SDL_CreateRenderer(WIN, nullptr);
+    if (!renderer_) { std::fprintf(stderr, "[sdl] renderer: %s\n", SDL_GetError()); return false; }
+    SDL_SetRenderLogicalPresentation(REN, 480, 272, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    SDL_SetRenderVSync(REN, 0);                          // pacing comes from the guest vblank
+    texture_ = SDL_CreateTexture(REN, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, 480, 272);
+    if (!texture_) { std::fprintf(stderr, "[sdl] texture: %s\n", SDL_GetError()); return false; }
+    SDL_SetTextureScaleMode(TEX, SDL_SCALEMODE_NEAREST);
+    std::fprintf(stderr, "[sdl] video driver %s, renderer %s\n", SDL_GetCurrentVideoDriver(), SDL_GetRendererName(REN));
+    apply_display_settings();
+    return true;
+}
+
+void SdlPlatform::apply_display_settings() {
+    if (!window_) return;
+    const Settings &st = settings();
+#ifdef __ANDROID__
+    SDL_SetWindowFullscreen(WIN, true);                    // a phone or handheld: always the whole screen
+    if (renderer_) SDL_SetRenderVSync(REN, st.vsync ? 1 : 0);
+    return;
+#endif
+    if (st.window_mode == 0) {
+        SDL_SetWindowFullscreen(WIN, false);
+        SDL_SetWindowBordered(WIN, true);
+        if (st.window_scale <= 0) SDL_MaximizeWindow(WIN);           // the screen's size (less the taskbar)
+        else {
+            SDL_RestoreWindow(WIN);
+            SDL_SetWindowSize(WIN, 480 * st.window_scale, 272 * st.window_scale);
+        }
+    } else if (st.window_mode == 1) {                      // borderless: the desktop's own mode
+        SDL_SetWindowFullscreenMode(WIN, nullptr);
+        SDL_SetWindowFullscreen(WIN, true);
+    } else {                                               // exclusive fullscreen at the desktop's size
+        SDL_DisplayID d = SDL_GetDisplayForWindow(WIN);
+        const SDL_DisplayMode *desk = SDL_GetDesktopDisplayMode(d);
+        SDL_DisplayMode m{};
+        if (desk && SDL_GetClosestFullscreenDisplayMode(d, desk->w, desk->h, desk->refresh_rate, true, &m))
+            SDL_SetWindowFullscreenMode(WIN, &m);
+        SDL_SetWindowFullscreen(WIN, true);
+    }
+    if (renderer_) SDL_SetRenderVSync(REN, st.vsync ? 1 : 0);
+    SDL_SetTextureScaleMode(TEX, st.output_filter ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+}
+
+void SdlPlatform::set_title(const char *t) { if (window_) SDL_SetWindowTitle(WIN, t); }
+
+void SdlPlatform::shutdown() {
+    if (pad_) SDL_CloseGamepad(PAD);
+    if (texture_) SDL_DestroyTexture(TEX);
+    if (renderer_) SDL_DestroyRenderer(REN);
+    if (window_ && owns_window_) SDL_DestroyWindow(WIN);
+    SDL_Quit();
+}
+
+void SdlPlatform::frame(const std::uint32_t *rgba, int w, int h) {
+    last_ = rgba; last_w_ = w; last_h_ = h;
+    static const long burst_at = [] { const char *e = std::getenv("ALJIBAXC_BURST_AT"); return e ? std::atol(e) : -1L; }();
+    static long presented = 0;
+    // Tests: ALJIBAXC_PRESS_KEYS="frame:key,..." presses F7-F12 at given displayed frames.
+    static const std::vector<std::pair<long, SDL_Keycode>> test_keys = [] {
+        std::vector<std::pair<long, SDL_Keycode>> v;
+        const char *e = std::getenv("ALJIBAXC_PRESS_KEYS");
+        for (std::string spec = e ? e : ""; !spec.empty();) {
+            const auto comma = spec.find(',');
+            const std::string item = spec.substr(0, comma);
+            spec = comma == std::string::npos ? "" : spec.substr(comma + 1);
+            const auto colon = item.find(':');
+            if (colon == std::string::npos) continue;
+            const long f = std::atol(item.substr(0, colon).c_str());
+            const int k = std::atoi(item.substr(colon + 2).c_str());       // "F8" -> 8
+            if (k >= 7 && k <= 12) v.push_back({f, SDL_Keycode(SDLK_F7 + (k - 7))});
+        }
+        return v;
+    }();
+    for (const auto &[f, key] : test_keys)
+        if (presented + 1 == f) { SDL_Event ev{}; ev.type = SDL_EVENT_KEY_DOWN; ev.key.key = key; SDL_PushEvent(&ev); }
+    if (++presented == burst_at && burst_left_ == 0) {          // automatic burst (tests, reproducible captures)
+        SDL_Event ev{}; ev.type = SDL_EVENT_KEY_DOWN; ev.key.key = SDLK_F9; SDL_PushEvent(&ev);
+    }
+    if (burst_left_ > 0 && rgba) {                           // F9 burst: every displayed image, as presented
+        // Copied to memory only (writing PNGs here would slow the very frames being measured).
+        burst_imgs_.emplace_back(rgba, rgba + std::size_t(w) * std::size_t(h));
+        burst_w_ = w; burst_h_ = h;
+        if (--burst_left_ == 0) {
+            for (std::size_t k = 0; k < burst_imgs_.size(); k++) {
+                char f[32]; std::snprintf(f, sizeof f, "f%02zu.png", k);
+                write_png((std::filesystem::path(burst_dir_) / f).string(), burst_imgs_[k].data(), burst_w_, burst_h_);
+            }
+            burst_imgs_.clear();
+            std::fprintf(stderr, "[sdl] burst capture complete: %s\n", burst_dir_.c_str());
+        }
+    }
+    if (!renderer_ || !rgba) { pump(); return; }                // attached to another renderer's window
+    if (settings().anti_aliasing) { smooth_edges(rgba, w, h, post_); rgba = post_.data(); }
+    SDL_UpdateTexture(TEX, nullptr, rgba, w * 4);
+    SDL_SetRenderDrawColor(REN, 0, 0, 0, 255);
+    SDL_RenderClear(REN);
+    SDL_RenderTexture(REN, TEX, nullptr, nullptr);
+    SDL_RenderPresent(REN);
+    pump();
+}
+
+void SdlPlatform::pump() {
+    // The mouse cursor hides once the mouse has not moved for a second, and comes
+    // back as soon as it moves, clicks or scrolls.
+    static std::uint64_t mouse_seen = SDL_GetTicks();
+    static bool cursor_hidden = false;
+    auto mouse_used = [&] {
+        mouse_seen = SDL_GetTicks();
+        if (cursor_hidden) { SDL_ShowCursor(); cursor_hidden = false; }
+    };
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (event_observer) event_observer(&e);
+        switch (e.type) {
+        case SDL_EVENT_QUIT: quit_ = true; break;
+        case SDL_EVENT_MOUSE_MOTION:
+        case SDL_EVENT_MOUSE_WHEEL:
+        case SDL_EVENT_MOUSE_BUTTON_UP: mouse_used(); break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:                  // bug reports: where the user points
+            mouse_used();
+            if (window_) {
+                int ww = 0, wh = 0;
+                SDL_GetWindowSize(WIN, &ww, &wh);
+                if (ww > 0 && wh > 0) clicks_.push_back({int(e.button.x * 480.0f / float(ww)), int(e.button.y * 272.0f / float(wh))});
+            }
+            break;
+        case SDL_EVENT_KEY_DOWN: {
+            const bool dbg = settings().debug_mode != 0;
+            if (e.key.key == SDLK_ESCAPE && !e.key.repeat && menu_available_) menu_req_ = true;   // the overlay (ALJIBAXC_OVERLAY=1); END GAME quits
+            // The F keys are debug tools: only with debug mode on (settings.ini [debug] debug_mode=1).
+            if (dbg && e.key.key == SDLK_F1 && !e.key.repeat && menu_available_) menu_req_ = true;
+            if (dbg && e.key.key == SDLK_F11) dump_req_ = true;
+            if (dbg && e.key.key == SDLK_F4 && !e.key.repeat) debug_toggle_ = true;   // debug mode: the overlay (settings [debug] debug_mode=1)
+            if (dbg && e.key.key == SDLK_F5 && !e.key.repeat) debug_pause_ = true;    // debug mode: pause, then step (SettingsMenu::debug_pause)
+            if (dbg && e.key.key == SDLK_F12) report_req_ = true;   // bug report: clip, frame log, captures, clicks
+            if (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)) {   // Alt+Enter: windowed <-> borderless
+                settings().window_mode = settings().window_mode == 0 ? 1 : 0;
+                save_settings();
+                apply_display_settings();
+                std::fprintf(stderr, "[settings] window mode %s\n", settings().window_mode ? "borderless fullscreen" : "windowed");
+            }
+            if (dbg && e.key.key == SDLK_F9 && burst_left_ == 0) {   // burst: the next 60 displayed images
+                for (unsigned k = 0;; ++k) {
+                    char d[32]; std::snprintf(d, sizeof d, "burst_%03u", k);
+                    std::error_code ec;
+                    const auto dir = captures_dir() / d;
+                    if (!std::filesystem::exists(dir, ec)) { std::filesystem::create_directories(dir, ec); burst_dir_ = dir.string(); break; }
+                }
+                burst_left_ = 60;
+                std::fprintf(stderr, "[sdl] burst capture: next 60 images into %s\n", burst_dir_.c_str());
+            }
+            if (dbg && e.key.key == SDLK_F12 && last_) {
+                std::string name;
+                for (;; ++shots_) {                                  // next free number in captures/
+                    char file[64]; std::snprintf(file, sizeof file, "screenshot_%03u.png", shots_);
+                    name = (captures_dir() / file).string();
+                    std::error_code ec;
+                    if (!std::filesystem::exists(name, ec)) break;
+                }
+                write_png(name, last_, last_w_, last_h_);
+                std::fprintf(stderr, "[sdl] saved %s\n", name.c_str());
+            }
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:                    // the menu: Guide, or Back and Start together
+            if (menu_available_ && pad_ && SDL_GetGamepadID(PAD) == e.gbutton.which) {
+                const bool back = SDL_GetGamepadButton(PAD, SDL_GAMEPAD_BUTTON_BACK), start = SDL_GetGamepadButton(PAD, SDL_GAMEPAD_BUTTON_START);
+                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE || (back && start)) menu_req_ = true;
+            }
+            // Without reaching for the keyboard: both sticks pressed in (L3 + R3) = F12 (a bug
+            // report; the game has no use for them), Back with both shoulder buttons = F11
+            // (a frame dump). Only the press that completes the pair counts.
+            if (pad_ && SDL_GetGamepadID(PAD) == e.gbutton.which) {
+                const auto held = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(PAD, b); };
+                const auto b = SDL_GamepadButton(e.gbutton.button);
+                if ((b == SDL_GAMEPAD_BUTTON_LEFT_STICK || b == SDL_GAMEPAD_BUTTON_RIGHT_STICK) &&
+                    held(SDL_GAMEPAD_BUTTON_LEFT_STICK) && held(SDL_GAMEPAD_BUTTON_RIGHT_STICK) && settings().debug_mode != 0) report_req_ = true;
+                if ((b == SDL_GAMEPAD_BUTTON_BACK || b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) &&
+                    held(SDL_GAMEPAD_BUTTON_BACK) && held(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) && held(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) && settings().debug_mode != 0) dump_req_ = true;
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_ADDED:
+            if (!pad_) pad_ = SDL_OpenGamepad(e.gdevice.which);
+            break;
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            if (pad_ && SDL_GetGamepadID(PAD) == e.gdevice.which) { SDL_CloseGamepad(PAD); pad_ = nullptr; }
+            break;
+        default: break;
+        }
+    }
+    if (!cursor_hidden && SDL_GetTicks() - mouse_seen > 1000u) { SDL_HideCursor(); cursor_hidden = true; }
+}
+
+void SdlPlatform::device_event(const void *event) {
+    const SDL_Event &e = *static_cast<const SDL_Event *>(event);
+    if (e.type == SDL_EVENT_GAMEPAD_ADDED && !pad_) pad_ = SDL_OpenGamepad(e.gdevice.which);
+    if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad_ && SDL_GetGamepadID(PAD) == e.gdevice.which) { SDL_CloseGamepad(PAD); pad_ = nullptr; }
+}
+
+std::uint32_t SdlPlatform::buttons(std::uint32_t) {
+    enum : std::uint32_t { SELECT = 0x1, START = 0x8, UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80,
+                           L = 0x100, R = 0x200, TRIANGLE = 0x1000, CIRCLE = 0x2000, CROSS = 0x4000, SQUARE = 0x8000 };
+    const bool *k = SDL_GetKeyboardState(nullptr);
+    std::uint32_t b = 0;
+    // Keyboard: WASD the d-pad, I/J/K/L the face buttons (as they sit on the
+    // pad), U/O the shoulders, Enter/Space Start/Select; the arrow keys are the
+    // analog stick (sticks()).
+    if (k[SDL_SCANCODE_W]) b |= UP;
+    if (k[SDL_SCANCODE_S]) b |= DOWN;
+    if (k[SDL_SCANCODE_A]) b |= LEFT;
+    if (k[SDL_SCANCODE_D]) b |= RIGHT;
+    if (k[SDL_SCANCODE_K]) b |= CROSS;
+    if (k[SDL_SCANCODE_L]) b |= CIRCLE;
+    if (k[SDL_SCANCODE_J]) b |= SQUARE;
+    if (k[SDL_SCANCODE_I]) b |= TRIANGLE;
+    if (k[SDL_SCANCODE_U]) b |= L;
+    if (k[SDL_SCANCODE_O]) b |= R;
+    if (k[SDL_SCANCODE_RETURN]) b |= START;
+    if (k[SDL_SCANCODE_SPACE]) b |= SELECT;
+    if (pad_) {
+        struct { SDL_GamepadButton g; std::uint32_t p; } map[] = {
+            {SDL_GAMEPAD_BUTTON_SOUTH, CROSS}, {SDL_GAMEPAD_BUTTON_EAST, CIRCLE}, {SDL_GAMEPAD_BUTTON_WEST, SQUARE},
+            {SDL_GAMEPAD_BUTTON_NORTH, TRIANGLE}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, L}, {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, R},
+            {SDL_GAMEPAD_BUTTON_START, START}, {SDL_GAMEPAD_BUTTON_BACK, SELECT}, {SDL_GAMEPAD_BUTTON_DPAD_UP, UP},
+            {SDL_GAMEPAD_BUTTON_DPAD_DOWN, DOWN}, {SDL_GAMEPAD_BUTTON_DPAD_LEFT, LEFT}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, RIGHT}};
+        for (auto &m : map) if (SDL_GetGamepadButton(PAD, m.g)) b |= m.p;
+    }
+#ifdef __ANDROID__
+    b |= core::android::touch_buttons();               // the on-screen touch controls (TouchControls.kt)
+#endif
+    suppressed_ &= b;                                   // released buttons count again
+    return b & ~suppressed_;
+}
+
+void SdlPlatform::sticks(std::uint8_t &lx, std::uint8_t &ly) {
+    lx = ly = 128;
+    if (pad_) {
+        auto conv = [](std::int16_t v) { return std::uint8_t(std::clamp((int(v) + 32768) >> 8, 0, 255)); };
+        lx = conv(SDL_GetGamepadAxis(PAD, SDL_GAMEPAD_AXIS_LEFTX));
+        ly = conv(SDL_GetGamepadAxis(PAD, SDL_GAMEPAD_AXIS_LEFTY));
+    }
+    // The arrow keys push the stick all the way (they win over the gamepad's stick).
+    const bool *k = SDL_GetKeyboardState(nullptr);
+    const int kx = int(k[SDL_SCANCODE_RIGHT]) - int(k[SDL_SCANCODE_LEFT]);
+    const int ky = int(k[SDL_SCANCODE_DOWN]) - int(k[SDL_SCANCODE_UP]);
+    if (kx) lx = kx > 0 ? 255 : 0;
+    if (ky) ly = ky > 0 ? 255 : 0;
+}
+
+}  // namespace aljibaxc
+
+namespace aljibaxc {
+// Asks the user for the disc image (portable start without --iso). Empty if cancelled.
+std::string pick_disc_image() {
+    if (!SDL_WasInit(SDL_INIT_VIDEO) && !SDL_Init(SDL_INIT_VIDEO)) return {};
+    struct State { bool done = false; std::string path; } st;
+    static const SDL_DialogFileFilter filters[] = {{"PSP disc image (*.iso)", "iso;ISO"}};
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "AljibaXC",
+                             "Please choose your game disc image (.iso).\n"
+                             "It is remembered for the next start (settings.ini).", nullptr);
+    const std::string start = app_dir().string();
+    SDL_ShowOpenFileDialog([](void *u, const char *const *files, int) {
+        auto *s = static_cast<State *>(u);
+        if (files && files[0]) s->path = files[0];
+        s->done = true;
+    }, &st, nullptr, filters, 1, start.c_str(), false);
+    while (!st.done) { SDL_PumpEvents(); SDL_Delay(10); }
+    return st.path;
+}
+void show_error_box(const std::string &text) {
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AljibaXC", text.c_str(), nullptr);
+}
+}  // namespace aljibaxc

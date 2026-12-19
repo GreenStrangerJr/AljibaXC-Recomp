@@ -1,0 +1,74 @@
+diff -ru a/include/psprecomp/runtime.hpp b/include/psprecomp/runtime.hpp
+--- a/include/psprecomp/runtime.hpp	2026-10-30 21:20:01.039246601 +0000
++++ b/include/psprecomp/runtime.hpp	2026-10-30 21:20:01.082980621 +0000
+@@ -374,6 +374,13 @@
+ // there; returning false stops the runtime with the usual diagnostics.
+ using RuntimeUnsupportedHook = bool (*)(Runtime &, AllegrexContext &, std::uint32_t pc, std::uint32_t instruction);
+ void set_runtime_unsupported_hook(RuntimeUnsupportedHook hook) noexcept;
++// Extension instructions: generated code offers every instruction it could not
++// lower to this hook first and continues inline if it returns true (the hook
++// must not change ctx.pc). Without a hook, or if it declines, generated code
++// falls back to Runtime::unsupported as before.
++using RuntimeExtensionHook = bool (*)(Runtime &, AllegrexContext &, std::uint32_t pc, std::uint32_t instruction);
++void set_runtime_extension_hook(RuntimeExtensionHook hook) noexcept;
++bool run_extension_instruction(Runtime &runtime, AllegrexContext &ctx, std::uint32_t pc, std::uint32_t instruction);
+ 
+ using RuntimeHeartbeatHook = void (*)(std::uint64_t dispatch, std::uint32_t pc);
+ void set_runtime_heartbeat_hook(RuntimeHeartbeatHook hook, std::uint64_t interval) noexcept;
+diff -ru a/src/runtime.cpp b/src/runtime.cpp
+--- a/src/runtime.cpp	2026-10-30 21:20:01.040563532 +0000
++++ b/src/runtime.cpp	2026-10-30 21:20:01.083264696 +0000
+@@ -31,6 +31,7 @@
+ RuntimeStarvationHook g_starvation_hook = nullptr;
+ RuntimeMissingFunctionHook g_missing_function_hook = nullptr;
+ RuntimeUnsupportedHook g_unsupported_hook = nullptr;
++RuntimeExtensionHook g_extension_hook = nullptr;
+ std::uint64_t g_starvation_interval = 0u;
+ RuntimePreDispatchHook g_pre_dispatch_hook = nullptr;
+ RuntimePostDispatchHook g_post_dispatch_hook = nullptr;
+@@ -93,6 +94,12 @@
+     g_heartbeat_interval = interval;
+ }
+ 
++void set_runtime_extension_hook(RuntimeExtensionHook hook) noexcept { g_extension_hook = hook; }
++
++bool run_extension_instruction(Runtime &runtime, AllegrexContext &ctx, std::uint32_t pc, std::uint32_t instruction) {
++    return g_extension_hook != nullptr && g_extension_hook(runtime, ctx, pc, instruction);
++}
++
+ void set_runtime_unsupported_hook(RuntimeUnsupportedHook hook) noexcept {
+     g_unsupported_hook = hook;
+ }
+diff -ru a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+--- a/tools/codegen_main.cpp	2026-10-30 21:20:01.041883391 +0000
++++ b/tools/codegen_main.cpp	2026-10-30 21:24:19.228827266 +0000
+@@ -1045,8 +1045,11 @@
+         break;
+     }
+     default:
+-        out << "    rt.unsupported(" << psprecomp::hex32(pc) << "u, " << psprecomp::hex32(d.word) << "u, \""
+-            << cpp_escape(d.mnemonic) << " not lowered yet\"); return;\n";
++        // Offer the instruction to the host's extension hook first (handled
++        // inline, no dispatcher round trip); fall back to unsupported otherwise.
++        out << "    if (!psprecomp::run_extension_instruction(rt, ctx, " << psprecomp::hex32(pc) << "u, "
++            << psprecomp::hex32(d.word) << "u)) { rt.unsupported(" << psprecomp::hex32(pc) << "u, "
++            << psprecomp::hex32(d.word) << "u, \"" << cpp_escape(d.mnemonic) << " not lowered yet\"); return; }\n";
+         break;
+     }
+     return out.str();
+@@ -1466,6 +1469,15 @@
+ 
+             if (decoded.kind == psprecomp::OpcodeKind::Syscall || decoded.kind == psprecomp::OpcodeKind::Vfpu ||
+                 decoded.kind == psprecomp::OpcodeKind::Unsupported) {
++                if (decoded.kind != psprecomp::OpcodeKind::Syscall) {
++                    // Offer it to the host's extension hook first and continue inline.
++                    body << "    if (psprecomp::run_extension_instruction(rt, ctx, " << psprecomp::hex32(pc) << "u, "
++                         << psprecomp::hex32(decoded.word) << "u)) ";
++                    if (function.entry_labels.contains(pc + 4u))
++                        body << "goto L_" << psprecomp::hex32(pc + 4u).substr(2) << ";\n";
++                    else
++                        body << "{ ctx.pc = " << psprecomp::hex32(pc + 4u) << "u; return; }\n";
++                }
+                 body << "    rt.unsupported(" << psprecomp::hex32(pc) << "u, " << psprecomp::hex32(decoded.word)
+                      << "u, \"" << cpp_escape(decoded.mnemonic) << " not lowered yet\"); return;\n";
+                 break;

@@ -1,0 +1,60 @@
+diff -ru a/include/psprecomp/guest_memory.hpp b/include/psprecomp/guest_memory.hpp
+--- a/include/psprecomp/guest_memory.hpp	2026-10-29 21:52:50.376509232 +0000
++++ b/include/psprecomp/guest_memory.hpp	2026-10-29 21:52:50.395456331 +0000
+@@ -22,6 +22,8 @@
+ 
+ class GuestMemory {
+ public:
++    static constexpr std::uint32_t kScratchpadBase = 0x00010000u;
++    static constexpr std::uint32_t kScratchpadSize = 0x4000u;
+     static constexpr std::uint32_t kVramPhysicalBase = 0x04000000u;
+     static constexpr std::uint32_t kVramSize = 2u * 1024u * 1024u;
+     static constexpr std::uint32_t kVramMirrorCount = 4u;
+@@ -242,7 +244,7 @@
+     [[nodiscard]] const std::vector<std::uint8_t> &vram_bytes() const noexcept;
+ 
+ private:
+-    enum class Region { Vram, Ram };
++    enum class Region { Vram, Ram, Scratchpad };
+     struct ResolvedAddress {
+         Region region;
+         std::size_t offset;
+@@ -299,6 +301,8 @@
+ 
+     std::vector<std::uint8_t> vram_;
+     std::vector<std::uint8_t> bytes_;
++    // PSP scratchpad: 16 KiB of on-chip RAM at 0x00010000.
++    std::vector<std::uint8_t> scratchpad_ = std::vector<std::uint8_t>(kScratchpadSize);
+     // Cached view of bytes_ for the inline fast paths.  Neither region is ever
+     // resized after construction, so these stay valid for the object's life.
+     //
+diff -ru a/src/guest_memory.cpp b/src/guest_memory.cpp
+--- a/src/guest_memory.cpp	2026-10-29 21:52:50.378117130 +0000
++++ b/src/guest_memory.cpp	2026-10-29 21:52:50.395746154 +0000
+@@ -117,6 +117,7 @@
+     const std::uint64_t end = static_cast<std::uint64_t>(c) + static_cast<std::uint64_t>(length);
+     if (is_vram_window(c) && end <= static_cast<std::uint64_t>(kVramPhysicalBase) + kVramAddressSpan) return true;
+     if (c >= kPhysicalBase && end <= static_cast<std::uint64_t>(kPhysicalBase) + bytes_.size()) return true;
++    if (c >= kScratchpadBase && end <= static_cast<std::uint64_t>(kScratchpadBase) + kScratchpadSize) return true;
+     return false;
+ }
+ 
+@@ -126,14 +127,16 @@
+     }
+     const std::uint32_t c = canonical(address);
+     if (is_vram_window(c)) return {Region::Vram, vram_offset(c)};
++    if (c >= kScratchpadBase && c < kScratchpadBase + kScratchpadSize)
++        return {Region::Scratchpad, static_cast<std::size_t>(c - kScratchpadBase)};
+     return {Region::Ram, static_cast<std::size_t>(c - kPhysicalBase)};
+ }
+ 
+ const std::vector<std::uint8_t> &GuestMemory::region_bytes(Region region) const noexcept {
+-    return region == Region::Vram ? vram_ : bytes_;
++    return region == Region::Vram ? vram_ : region == Region::Scratchpad ? scratchpad_ : bytes_;
+ }
+ std::vector<std::uint8_t> &GuestMemory::region_bytes(Region region) noexcept {
+-    return region == Region::Vram ? vram_ : bytes_;
++    return region == Region::Vram ? vram_ : region == Region::Scratchpad ? scratchpad_ : bytes_;
+ }
+ 
+ namespace {

@@ -1,0 +1,33 @@
+{
+  "name": "aljibaxc-host",
+  "version-string": "0.1",
+  "dependencies": [
+    {
+      "name": "sdl3",
+      "default-features": false,
+      "features": [
+        "vulkan",
+        {
+          "name": "wayland",
+          "platform": "linux"
+        },
+        {
+          "name": "x11",
+          "platform": "linux"
+        }
+      ]
+    },
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "avcodec"
+      ]
+    },
+    "vulkan-headers",
+    {
+      "name": "vulkan-loader",
+      "platform": "!android"
+    }
+  ]
+}
