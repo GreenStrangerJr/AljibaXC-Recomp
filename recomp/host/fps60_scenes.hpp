@@ -17,12 +17,13 @@
 
 namespace aljibaxc::fps60_scenes {
 
-enum Fix { kMatrixTurn, kTrailParked, kBallCore, kShaftOrbs, kKeepNewModel, kBackdrop, kGlyphs, kLastAge, kShotHold, kRideCam, kNodeFlags, kOwnerFar, kBoneAccel, kFixes };
-inline constexpr const char *kNames[kFixes] = {"MATRIX_TURN", "TRAIL_PARKED", "BALL_CORE", "SHAFT_ORBS", "KEEP_NEW_MODEL", "BACKDROP", "GLYPHS", "LAST_AGE", "SHOT_HOLD", "RIDE_CAM", "NODE_FLAGS", "OWNER_FAR", "BONE_ACCEL"};
+enum Fix { kMatrixTurn, kTrailParked, kBallCore, kShaftOrbs, kKeepNewModel, kBackdrop, kGlyphs, kLastAge, kShotHold, kRideCam, kNodeFlags, kOwnerFar, kBoneAccel, kNotesCrash, kPhoenixExit, kTurtleShell, kPhoenixLift, kFixes };
+inline constexpr const char *kNames[kFixes] = {"MATRIX_TURN", "TRAIL_PARKED", "BALL_CORE", "SHAFT_ORBS", "KEEP_NEW_MODEL", "BACKDROP", "GLYPHS", "LAST_AGE", "SHOT_HOLD", "RIDE_CAM", "NODE_FLAGS", "OWNER_FAR", "BONE_ACCEL", "NOTES_CRASH", "PHOENIX_EXIT", "TURTLE_SHELL", "PHOENIX_LIFT"};
 
 // One row for each place a correction runs in.
 struct Scene { Fix fix; std::uint32_t stage, area; };
 inline constexpr std::uint32_t kAnyArea = ~0u;           // every area of the stage
+inline constexpr std::uint32_t kAnyStage = ~0u;          // every stage (with kAnyArea)
 
 inline constexpr Scene kScenes[] = {
     // A matrix turned on by half its steady turn (the glyph behind Shaft,
@@ -74,13 +75,25 @@ inline constexpr Scene kScenes[] = {
     // rules allow a speed-up of 6 times plus 30 units (turns: 3.5 times plus 60 degrees, for a limb
     // setting off from rest); the jump check that guards a teleport stays.
     {kBoneAccel, 11u, 99u},
+    // Maria's Musical Notes Item Crash (report_024, area 67): the notes are kept in place on the
+    // screen from the camera of the real frame (place_item_notes).
+    // Also seen in Stage 1 (report_029, area 3). Every stage: known by the weapon's own code.
+    {kNotesCrash, kAnyStage, kAnyArea},
+    // Maria's Cardinal Item Crash (report_020, area 65): the Phoenix's flight in and out runs on a
+    // timer that only tick 1 counts (phoenix_actor). Every stage, as the notes.
+    {kPhoenixExit, kAnyStage, kAnyArea},
+    // The same crash (report_020 b184): Maria in the picture where the Phoenix takes hold of her.
+    {kPhoenixLift, kAnyStage, kAnyArea},
+    // Maria's Turtle, thrown and as an Item Crash (report_027, report_028, area 3): the shell's
+    // pieces drawn where tick 2 left them (turtle_shells). Every stage, as the notes.
+    {kTurtleShell, kAnyStage, kAnyArea},
 };
 
 inline std::uint32_t g_stage = ~0u, g_area = ~0u;        // as of the extra frame being built
 
 inline bool here(Fix f) {
     for (const Scene &s : kScenes)
-        if (s.fix == f && s.stage == g_stage && (s.area == g_area || s.area == kAnyArea)) return true;
+        if (s.fix == f && (s.stage == g_stage || s.stage == kAnyStage) && (s.area == g_area || s.area == kAnyArea)) return true;
     return false;
 }
 

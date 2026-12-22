@@ -6,6 +6,35 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 
 ## [Unreleased]
 
+## [1.02] - 2026-12-22 (pre-release)
+
+See [docs/releases/v1.02.md](docs/releases/v1.02.md).
+
+- Android: the main game is much faster on slower devices. On a Galaxy A51 the
+  heavy part of Stage 0 went from about 6-8 new pictures a second to about 40
+  (60 is full speed in the 60 fps mode, so it still runs slow there). The frame
+  statistics no longer read the clock at every graphics command, an unchanged
+  picture is not presented again, and the 60 fps mode's memory snapshot takes
+  far fewer page faults.
+- Android: the sound buffer is not smaller than 512 frames, against crackling
+  (settings.ini `[audio] android_audio_min_frames`; 0 = as in 1.01). Not
+  confirmed as the cause of the reported crackle.
+- All platforms: less work per draw in the renderer and in the 60 fps mode.
+- Debug mode: the sub-weapon picker gives Maria her own sub-weapons.
+- `--record` no longer makes the music crackle on Windows (it still skips a
+  little while recording).
+- 60 fps, Maria: the Turtle's shell pieces (thrown, and in the Item
+  Crash) move in every picture, stop where they should, and the whole shell no
+  longer flashes up as the Item Crash starts. The Musical Notes of the Item
+  Crash no longer shake while the screen scrolls. The Phoenix flies in and out
+  in every picture, and Maria no longer jumps up for one as it lifts her.
+- OPTIONS > LANGUAGE > TEXT (European disc): the text language, English, French,
+  German, Italian or Spanish. The game saves and restarts by itself, back on the
+  title menu, when OPTIONS is left.
+- Menu labels in German, Italian, Spanish and French: letters that stood a pixel
+  too high or low, or were of another size, now stand level (SALIR and TERMINA on
+  the title menu, words in OPTIONS, a CONTROL METHOD line, the save messages).
+
 ## [1.01] - 2026-12-20
 
 Hotfix for 1.00. See [docs/releases/v1.01.md](docs/releases/v1.01.md).

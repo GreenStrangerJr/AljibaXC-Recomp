@@ -172,3 +172,27 @@ func_0001C258 (from 0x1B96C), func_0001C5B8 (from 0x21B84), func_0001F45C
 fill the buffer; in the re-animation run that write was skipped - next lead:
 the condition in func_00022058 before 0x222F4 (e.g. the +0x40 weight test at
 0x22090) and the 0x21504 -> 0x1B928 entry path.
+
+## GMO to glTF (`tools/gmo2gltf.py`)
+
+`gmo2gltf.py IN.gmo OUT.glb` writes the skinned mesh, skeleton, embedded texture
+and every motion. Verified on `p00.gmo` (imported in Blender, rendered in three
+poses). The weapon models convert but were not looked at.
+
+- Chunk = u16 id, u16 header size, u32 size; data blocks (id >= 0x8000) have an
+  8-byte header. Bone refs are `0x0004_1000 | index`; only the low 12 bits matter.
+- Bone (0004): 8041 parent, 8048 translation, 804B rotation (xyzw), 804C scale,
+  804E part ref. **The stored bone transforms are one animation pose (motion 0,
+  frame 0), not the bind pose.** The skin bone (`p00`) has 8044 (17 joint refs)
+  and 8045 (17 inverse bind matrices, PSP layout: translation in the last row,
+  the same memory as glTF column-major). The bind pose is their inverse.
+- Part (0005) holds meshes (0006) and vertex arrays (0007). Mesh: 8061 material,
+  8062 bone palette (count + indices into the skin joint list), 8066 primitive
+  = arrays ref, type (4 = triangle strip), vertices per strip, strip count, first
+  vertex. Arrays: u32 GE vertex type, u32 count, 1, 0, then vertices laid out by
+  the GE vertex type (weights u8/128, 8-bit UVs **/256**, s8 normals/127,
+  float positions). 8 weights per vertex at most; glTF export keeps the strongest 4.
+- Positions are centimetres; the converter scales by 0.01 (metres).
+- Motion channels: 0x48 translate, 0x4B rotate (xyzw), 0x4C scale, 0x42 a constant
+  1.0 (probably visibility; ignored). Every key = frame + `dim` values (halves when
+  format bit 0x80, else floats); constants are a single key with the same layout.

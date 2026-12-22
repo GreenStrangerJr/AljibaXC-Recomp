@@ -18,10 +18,20 @@ public:
     void output(int ch, const std::int16_t *samples, std::uint32_t count, bool stereo, int vol_l, int vol_r) override;
     std::uint64_t queued_bytes() const;
     long queued_frames(int ch) override;
+    // Recording (--record): game time feeds each buffer exactly when the one before it ends, so
+    // nothing is queued ahead and any host delay is a gap (crackling). Each channel then starts,
+    // and restarts after running dry, behind `frames` of silence. The game never sees it: its
+    // questions about the queue are answered by game time (queued_frames -1), as in a headless replay.
+    void set_lead(long frames) { lead_ = frames; }
 private:
     std::uint32_t dev_{};
     void *streams_[8]{};
+    long lead_{};          // set_lead; 0: the kernel keeps the queue filled itself (real-time clock)
     long held_{};          // frames a channel's converter keeps back (a device not at 44.1 kHz): never played until more come
+    // Diagnostics (1.02): when each channel's queued sound is due to run out (SDL_GetTicksNS),
+    // to log a channel the game fed too late (the queue empty, shortly after it was not).
+    std::uint64_t due_ns_[8]{};
+    unsigned dry_events_{};
 };
 
 class SdlPlatform : public InputBackend {

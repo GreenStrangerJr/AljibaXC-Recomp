@@ -160,7 +160,10 @@ YakumoVideo::YakumoVideo(psprecomp::Runtime &rt) : rt_(rt) {
         auto &m = rt_.memory();
         ++stats.transfers;
         const std::uint32_t bpp = t.bytes_per_pixel ? t.bytes_per_pixel : 4;
-        renderer_->read_back_framebuffer(t.source, m, t.source_stride, t.source_x, t.source_y, t.width, t.height);        std::vector<std::uint8_t> line(std::size_t(t.width) * bpp);
+        const auto readback_t0 = Clock::now();
+        renderer_->read_back_framebuffer(t.source, m, t.source_stride, t.source_x, t.source_y, t.width, t.height);
+        stats.readback_ms += ms_since(readback_t0);
+        std::vector<std::uint8_t> line(std::size_t(t.width) * bpp);
         for (std::uint32_t y = 0; y < t.height; y++) {
             const std::uint32_t s = t.source + ((t.source_y + y) * t.source_stride + t.source_x) * bpp;
             const std::uint32_t d = t.destination + ((t.destination_y + y) * t.destination_stride + t.destination_x) * bpp;
@@ -181,6 +184,22 @@ YakumoVideo::YakumoVideo(psprecomp::Runtime &rt) : rt_(rt) {
 
 YakumoVideo::~YakumoVideo() { shutdown(); }
 
+YakumoVideo::StateCacheCounts YakumoVideo::state_cache_counts() const {
+    if (!renderer_) return {};
+    const auto c = renderer_->state_cache_stats();
+    return {double(c.hits), double(c.misses), double(c.ineligible), double(c.failures)};
+}
+
+std::uint64_t YakumoVideo::ge_state_copies() const { return ge_ ? ge_->state_copy_count() : 0u; }
+std::uint64_t YakumoVideo::ge_state_check_failures() const { return ge_ ? ge_->state_check_failures() : 0u; }
+
+YakumoVideo::WorkerCounts YakumoVideo::worker_counts() const {
+    if (!renderer_) return {};
+    const auto w = renderer_->worker_stats();
+    return {double(w.queued), double(w.inline_target), double(w.inline_other), double(w.drains), double(w.full_waits),
+            double(w.high_water), w.drain_ms};
+}
+
 void YakumoVideo::shutdown() {
     if (renderer_) { renderer_->shutdown(); renderer_.reset(); }
     ready_ = false;
@@ -193,7 +212,11 @@ void YakumoVideo::handle_event(const void *sdl_event) {
 
 void YakumoVideo::ge_command(std::uint32_t pc, std::uint32_t cmd, std::uint32_t data) {
     if (!ready_) return;
-    const auto t0 = Clock::now();
+    // No clock read here: this runs for every GE command (thousands per frame). Timing it
+    // per command was 3 steady_clock reads each, 62% of the game thread on a Galaxy A51
+    // in Stage 0 (1.01; a system call there), and a counter read (cntvct_el0) each still
+    // cost ~29% (profile, 1.02 test build). The list work is timed per run instead:
+    // ge_run_begin/ge_run_end.
     if (!list_open_) {
         // Per list, as Yakumo's own host does (hle_media.cpp): the skinning replay
         // keeps skinned draws' complete vertex span while interpolation records
@@ -207,8 +230,17 @@ void YakumoVideo::ge_command(std::uint32_t pc, std::uint32_t cmd, std::uint32_t 
     }
     if (shadow) shadow->ge_command(pc, cmd, data);         // state only: frame dumps
     ge_->command(rt_.memory(), pc, cmd, data & 0xFFFFFFu);
-    stats.list_ms += ms_since(t0);
-    aljibaxc::core::perf::add_render_time(Clock::now() - t0);      // frame statistics (overlay, perf_csv)
+}
+
+void YakumoVideo::ge_run_begin() {
+    if (run_depth_++ == 0u) { run_start_ = Clock::now(); ++stats.lists; }
+}
+void YakumoVideo::ge_run_end() {
+    if (run_depth_ == 0u || --run_depth_ != 0u) return;
+    if (!ready_) return;
+    const auto spent = Clock::now() - run_start_;
+    stats.list_ms += std::chrono::duration<double, std::milli>(spent).count();
+    aljibaxc::core::perf::add_render_time(spent);                  // frame statistics (overlay, perf_csv)
 }
 
 void YakumoVideo::list_done() { trace_tex_list_done(); list_open_ = false; new_frame_ = true; }
@@ -423,6 +455,9 @@ void YakumoVideo::present(std::uint32_t fb, std::uint32_t width, std::uint32_t f
     if (show_new && pick_frames_ > 0 && --pick_frames_ == 0) picks_.clear();   // picks cover one whole frame
     // Status every 120 vblanks (2 s): what the game and the renderer did.
     ++window_.presents; window_.flips += flipped ? 1u : 0u; window_.news += show_new ? 1u : 0u;
+    if (flipped) ++stats.flips;
+    // AljibaXC: the Android performance hint reports work per new picture (kernel.cpp perf_hint).
+    if (flipped) kernel().note_flip(fps60_extra_frames_active() ? 1u : 2u);
     window_.betweens += (!show_new && interpolating_) ? 1u : 0u; window_.interp += interpolating_ ? 1u : 0u;
     window_.extra += fps60_extra_frames_active() ? 1u : 0u;
     if (window_.presents >= 120u) {
@@ -440,8 +475,10 @@ void YakumoVideo::present(std::uint32_t fb, std::uint32_t width, std::uint32_t f
     } else if (already) {
         // shown at the flip; nothing more at this vblank
     } else if (show_new) {                                  // the game flipped: a new frame
+        const auto writeback_t0 = Clock::now();
         renderer_->write_back_frame(rt_.memory());          // the shown picture in VRAM, for game code reading it
         if (g_write_back_targets) renderer_->write_back_drawn_targets(rt_.memory(), psprecomp::GuestMemory::canonical(fb));
+        ++stats.writebacks; stats.writeback_ms += ms_since(writeback_t0);
         // The flip's time drives Yakumo's interpolation schedule; without
         // interpolation the frame is shown at once (a time there held frames
         // back at 60 game frames a second: menus broken, the title white).
@@ -450,7 +487,23 @@ void YakumoVideo::present(std::uint32_t fb, std::uint32_t width, std::uint32_t f
     } else if (interpolating_) {
         renderer_->present_due();                           // an in-between frame, when one is due
     } else {
-        renderer_->present(psprecomp::GuestMemory::canonical(fb));
+        // A vblank with nothing new: no list ran and the game did not flip. Making this present
+        // again drew and submitted the same picture; on a Galaxy A51 that was ~7 ms each, most of the
+        // vblanks while Stage 0 ran at ~15 new frames a second (1.01). Android skips it unless the
+        // renderer needs it (an overlay, a window change, 250 ms without one).
+        // ALJIBAXC_REPEAT_PRESENT=1 keeps every present, =0 skips them on any platform.
+        static const bool keep_repeats = [] {
+            const char *e = std::getenv("ALJIBAXC_REPEAT_PRESENT");
+            if (e && *e) return *e == '1';
+#if defined(__ANDROID__)
+            return false;
+#else
+            return true;
+#endif
+        }();
+        // Never when the game just flipped (the display address changed): that shows another buffer.
+        if (keep_repeats || flipped || renderer_->repeat_present_needed()) renderer_->present(psprecomp::GuestMemory::canonical(fb));
+        else ++stats.repeats_skipped;
     }
     stats.present_ms += ms_since(t0);
     aljibaxc::core::perf::add_render_time(Clock::now() - t0);      // its GPU waits are counted apart (wait_ms)
@@ -473,8 +526,10 @@ void YakumoVideo::idle_until(std::chrono::steady_clock::time_point wake) {
 void YakumoVideo::flip(std::uint32_t fb, std::uint32_t width, std::uint32_t fmt) {
     if (!ready_ || !interpolating_ || !fb) return;
     if (shadow && shadow->dumping()) shadow->finish_dump(fb, width, fmt);
+    const auto writeback_t0 = Clock::now();
     renderer_->write_back_frame(rt_.memory());
     if (g_write_back_targets) renderer_->write_back_drawn_targets(rt_.memory(), psprecomp::GuestMemory::canonical(fb));
+    ++stats.writebacks; stats.writeback_ms += ms_since(writeback_t0);
     renderer_->present(psprecomp::GuestMemory::canonical(fb), Clock::now());
     flip_presented_ = true;
     last_present = 1;

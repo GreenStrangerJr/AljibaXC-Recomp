@@ -60,7 +60,12 @@ bool SdlAudio::init() {
     // second late (user, both devices; PPSSPP was on time). Desktop: as before.
     const core::android::AudioOutput out = core::android::audio_output();
     if (out.rate >= 8000 && out.rate <= 192000) rate = out.rate;
-    const int frames = settings().android_audio_frames > 0 ? settings().android_audio_frames : out.frames;
+    // AljibaXC (1.02): the system's burst (often 192-256 frames = 4-5 ms) is the device
+    // callback's size, and SDL keeps only two such buffers ahead of it: a mixing thread
+    // that is a few ms late on a busy phone then underruns (crackling). A floor
+    // (android_audio_min_frames) when the buffer is the system's own; 0 = as in 1.00/1.01.
+    int frames = settings().android_audio_frames;
+    if (frames <= 0) frames = std::max(out.frames, settings().android_audio_min_frames);
     SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, settings().android_low_latency ? "1" : "0");
     if (frames > 0) SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(frames).c_str());
     else SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
@@ -112,11 +117,35 @@ void SdlAudio::output(int ch, const std::int16_t *samples, std::uint32_t count, 
     }
     std::vector<std::int16_t> out;
     to_stereo(samples, count, stereo, vol_l, vol_r, out);
-    SDL_PutAudioStreamData(static_cast<SDL_AudioStream *>(streams_[ch]), out.data(), int(out.size() * 2));
+    auto *stream = static_cast<SDL_AudioStream *>(streams_[ch]);
+    // A channel that was playing and ran dry before this output came: the game fed it
+    // late (a slow frame), not the device (a device that underruns shows nothing here).
+    // A gap of a second or more is the game's own silence, not counted.
+    const std::uint64_t now = SDL_GetTicksNS();
+    if (due_ns_[ch] != 0 && now > due_ns_[ch] + 3'000'000ull && now - due_ns_[ch] < 1'000'000'000ull &&
+        SDL_GetAudioStreamQueued(stream) / 4 <= held_) {
+        if (++dry_events_ <= 60u)
+            std::fprintf(stderr, "[sdl] audio ch%d: ran dry %.1f ms before this output (event %u)\n", ch,
+                         double(now - due_ns_[ch]) / 1e6, dry_events_);
+    }
+    std::uint64_t frames = count;
+    if (lead_ > 0) {
+        long queued = long(SDL_GetAudioStreamQueued(stream)) / 4;
+        // The device plays slower than the game feeds it (or not at all): start over
+        // rather than fall further and further behind the picture.
+        if (queued > lead_ * 4) { SDL_ClearAudioStream(stream); queued = 0; due_ns_[ch] = 0; }
+        if (queued <= held_) {
+            out.insert(out.begin(), std::size_t(lead_) * 2, std::int16_t{0});
+            frames += std::uint64_t(lead_);
+        }
+    }
+    SDL_PutAudioStreamData(stream, out.data(), int(out.size() * 2));
+    due_ns_[ch] = std::max(now, due_ns_[ch]) + frames * 1'000'000'000ull / 44100u;
 }
 
 long SdlAudio::queued_frames(int ch) {
     if (!dev_ || ch < 0 || ch >= 8 || !streams_[ch]) return -1;
+    if (lead_ > 0) return -1;                                  // game time answers instead (set_lead)
     auto *st = static_cast<SDL_AudioStream *>(streams_[ch]);
     const long q = std::max(0L, long(SDL_GetAudioStreamQueued(st)) / 4 - held_);   // stereo s16; held_: init()
     // A device that stops taking audio (seen on Android) would make every

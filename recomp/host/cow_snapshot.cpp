@@ -8,10 +8,20 @@
 // cost follows what the draw touched (a few hundred KB) instead of the whole
 // 24 MiB range. Falls back (begin() returns false) when the host RAM pointer
 // cannot be verified or protection is unavailable.
+//
+// Learning (AljibaXC, Android by default; ALJIBAXC_COW_LEARN=1/0 forces it on/off): the
+// pages an extra draw writes are nearly the same every frame (display lists, stack,
+// effect pools). Each page written in one of the last kLearnWindow snapshots is saved
+// at begin() with a plain copy and left writable, so only a page not seen before
+// faults. A fault costs a signal (SIGSEGV), a page copy, an mprotect and a sigreturn;
+// on a Galaxy A51 that was the largest single cost besides the lists (docs/PERFORMANCE.md).
+// restore() copies back only the pre-saved pages that really changed (memcmp).
 #include "cow_snapshot.hpp"
 #include "release.hpp"
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #ifdef _WIN32
@@ -44,6 +54,30 @@ std::atomic<std::size_t> g_count{0};
 std::atomic_flag g_lock = ATOMIC_FLAG_INIT;
 std::atomic<bool> g_active{false};
 bool g_installed = false;
+// Learning: per page, the serial of the last snapshot that changed it (0: never); the pages
+// (ascending) to save up front; the serial of the current snapshot.
+constexpr std::uint32_t kLearnWindow = 8;
+std::vector<std::uint32_t> g_last_dirty;
+std::vector<std::uint32_t> g_expect;
+std::vector<std::uint32_t> g_plan;             // g_expect with its small gaps filled (fewer mprotect calls)
+constexpr std::uint32_t kGapFill = 8;          // gaps of up to this many pages are saved too: a 4 KiB copy is far cheaper than an mprotect
+std::uint32_t g_serial = 0;
+std::size_t g_presaved = 0;                    // pages saved up front in the active snapshot (the first g_presaved entries)
+CowSnapshot::Stats g_stats;
+using StatClock = std::chrono::steady_clock;
+double ms_since(StatClock::time_point t) { return std::chrono::duration<double, std::milli>(StatClock::now() - t).count(); }
+bool learning() {
+    static const bool on = [] {
+        const char *e = std::getenv("ALJIBAXC_COW_LEARN");
+        if (e && *e) return *e == '1';
+#if defined(__ANDROID__)
+        return true;
+#else
+        return false;
+#endif
+    }();
+    return on;
+}
 
 bool protect(std::uintptr_t a, std::size_t n, bool writable) {
 #ifdef _WIN32
@@ -131,7 +165,10 @@ std::uint8_t *CowSnapshot::host_ram(psprecomp::Runtime &rt, std::uint32_t guest_
     return p;
 }
 
+const CowSnapshot::Stats &CowSnapshot::stats() { return g_stats; }
+
 bool CowSnapshot::begin(psprecomp::Runtime &rt, std::uint32_t guest, std::uint32_t size) {
+    const StatClock::time_point t0 = StatClock::now();
     static std::uint8_t *ram = host_ram(rt, 0x08000000u);
     static bool ok = ram && install();
     if (!ok) return false;
@@ -148,21 +185,85 @@ bool CowSnapshot::begin(psprecomp::Runtime &rt, std::uint32_t guest, std::uint32
     if (g_pool.size() < pages * g_page) { g_pool.resize(pages * g_page); g_dirty.resize(pages); }
     g_saved_flag.assign(pages, 0);
     g_count.store(0);
+    g_presaved = 0;
+    const bool learn = learning();
+    if (learn && g_last_dirty.size() != pages) { g_last_dirty.assign(pages, 0); g_expect.clear(); }
+    g_plan.clear();
+    if (learn)
+        for (std::size_t i = 0; i < g_expect.size(); i++) {
+            if (i && g_expect[i] - g_expect[i - 1] - 1u <= kGapFill)
+                for (std::uint32_t q = g_expect[i - 1] + 1u; q < g_expect[i]; q++) g_plan.push_back(q);
+            g_plan.push_back(g_expect[i]);
+        }
+    if (learn) {                                                 // the pages written lately: saved now, no fault later
+        for (std::uint32_t idx : g_plan) {
+            const std::size_t k = g_presaved++;
+            const std::uintptr_t page = g_lo + std::uintptr_t(idx) * g_page;
+            std::memcpy(g_pool.data() + k * g_page, reinterpret_cast<const void *>(page), g_page);
+            g_dirty[k] = page;
+            g_saved_flag[idx] = 2;
+        }
+        g_count.store(g_presaved, std::memory_order_relaxed);
+    }
     g_active.store(true, std::memory_order_release);
-    if (!protect(g_lo, g_hi - g_lo, false)) { g_active.store(false); return false; }
+    bool protected_ok = protect(g_lo, g_hi - g_lo, false);
+    for (std::size_t i = 0; protected_ok && i < g_plan.size() && learn;) {    // runs of pre-saved pages stay writable
+        std::size_t j = i + 1;
+        while (j < g_plan.size() && g_plan[j] == g_plan[j - 1] + 1u) ++j;
+        protected_ok = protect(g_lo + std::uintptr_t(g_plan[i]) * g_page, (j - i) * g_page, true);
+        i = j;
+    }
+    if (!protected_ok) {                                                // the caller falls back to a full copy
+        protect(g_lo, g_hi - g_lo, true);
+        g_active.store(false);
+        g_count.store(0);
+        return false;
+    }
     active_ = true;
+    g_stats.begin_ms += ms_since(t0);
     return true;
+}
+
+// Ends the snapshot: `undo` puts the saved pages back (restore), otherwise the changes stay (abandon).
+// Either way the pages that changed feed the next snapshot's pre-save list.
+static std::size_t finish_snapshot(bool undo, const std::vector<std::uint8_t> &head, const std::vector<std::uint8_t> &tail,
+                                   std::uintptr_t head_at, std::uintptr_t tail_at, std::size_t page_size) {
+    const std::size_t n = g_count.load();
+    ++g_serial;
+    std::size_t changed = 0;
+    for (std::size_t k = 0; k < n; k++) {
+        const std::uintptr_t page = g_dirty[k];
+        const std::uint8_t *saved = g_pool.data() + k * page_size;
+        const std::size_t idx = (page - g_lo) / page_size;
+        if (g_saved_flag[idx] == 2 && std::memcmp(reinterpret_cast<const void *>(page), saved, page_size) == 0) continue;   // untouched
+        ++changed;
+        if (g_saved_flag[idx] == 2) ++g_stats.presaved_changed;
+        if (undo) std::memcpy(reinterpret_cast<void *>(page), saved, page_size);
+        if (learning() && idx < g_last_dirty.size()) g_last_dirty[idx] = g_serial;
+    }
+    if (undo) {
+        std::memcpy(reinterpret_cast<void *>(head_at), head.data(), head.size());
+        std::memcpy(reinterpret_cast<void *>(tail_at), tail.data(), tail.size());
+    }
+    if (learning()) {
+        g_expect.clear();
+        for (std::size_t idx = 0; idx < g_last_dirty.size(); idx++)
+            if (g_last_dirty[idx] != 0u && g_serial - g_last_dirty[idx] < kLearnWindow) g_expect.push_back(std::uint32_t(idx));
+    }
+    ++g_stats.draws;
+    g_stats.faulted += n - g_presaved;
+    g_stats.presaved += g_presaved;
+    return changed;
 }
 
 std::size_t CowSnapshot::restore() {
     if (!active_) return 0;
+    const StatClock::time_point t0 = StatClock::now();
     protect(g_lo, g_hi - g_lo, true);                            // everything writable again
     g_active.store(false, std::memory_order_release);
-    const std::size_t n = g_count.load();
-    for (std::size_t k = 0; k < n; k++) std::memcpy(reinterpret_cast<void *>(g_dirty[k]), g_pool.data() + k * g_page, g_page);
-    std::memcpy(reinterpret_cast<void *>(head_at_), head_.data(), head_.size());
-    std::memcpy(reinterpret_cast<void *>(tail_at_), tail_.data(), tail_.size());
+    const std::size_t n = finish_snapshot(true, head_, tail_, head_at_, tail_at_, g_page);
     active_ = false;
+    g_stats.restore_ms += ms_since(t0);
     return n;
 }
 
@@ -224,6 +325,7 @@ void CowSnapshot::abandon() {                                    // keep the cha
     if (!active_) return;
     protect(g_lo, g_hi - g_lo, true);
     g_active.store(false, std::memory_order_release);
+    finish_snapshot(false, head_, tail_, head_at_, tail_at_, g_page);
     active_ = false;
 }
 }  // namespace aljibaxc

@@ -26,6 +26,7 @@ struct Settings {
     // Game options kept here instead of in the save file (the save keeps the
     // game's own value, so saves stay valid on a PSP and other emulators).
     int wallpaper = 0;           // WALLPAPER TYPE 1-6 (the game's) or 7 (black); 0: not chosen yet (the save's is adopted)
+    int language = 1;            // TEXT: the PSP system language the games see: 1 English, 2 French, 3 Spanish, 4 German, 5 Italian
     int voice_rob = 0;           // VOICE LANGUAGE: Rondo of Blood's voices, 0 English, 1 Japanese
     int voice_sotn = 0;          // VOICE LANGUAGE: Symphony of the Night's voices, 0 English, 1 Japanese
     int infinite_health = 0;     // CHEATS: Richter's health refilled every frame in the main game
@@ -34,6 +35,7 @@ struct Settings {
     // Audio
     int android_low_latency = 1;   // Android: 1 the system's low-latency sound output, 0 its power-saving one (more delay)
     int android_audio_frames = 0;  // Android: the sound device's buffer, frames; 0 = the system's own size
+    int android_audio_min_frames = 512;  // Android: with android_audio_frames 0, the system's size but not below this (0: no floor)
     int sotn_music_volume = 120;   // Symphony of the Night's music (PS_*.at3), percent of the original; voices and effects unchanged
     // Input
     int control_both = 1;      // CONTROL METHOD "ANALOG + BUTTONS": the stick also works as the directional buttons

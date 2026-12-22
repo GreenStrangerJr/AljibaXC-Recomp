@@ -17,7 +17,8 @@
 //   DISPLAY: DISPLAY SIZE (the game's, save byte +0x13: 0 NORMAL, 1 FULL), SOTN SIZE,
 //            window mode, frame rate, aspect ratio (window size: settings.ini window_scale)
 //   GRAPHICS: WALLPAPER (the game's TYPE 1-6, and 7), resolution, scaling, 2D and 3D textures
-//   LANGUAGE: DXC VOICE (the game's), ROB VOICE, SOTN VOICE
+//   LANGUAGE: DXC VOICE (the game's), ROB VOICE, SOTN VOICE, and on the European disc
+//            TEXT: the language of all the games' text (the game restarts on leaving OPTIONS)
 //   EXTRA: CHEATS (infinite health, infinite hearts), SAVE FILE, RESTORE DEFAULTS
 //   SAVE FILE: import, export (the system's folder dialog), erase (YES / NO)
 // While the cursor is on DISPLAY SIZE or WALLPAPER, the background is the game's own
@@ -674,10 +675,10 @@ Bitmap render_save_line(const SaveFont &font, const std::string &text) {
             const auto mask = glyph_mask(*t, *g, 15);
             for (int yy = 0; yy < 15 && g->y + yy < t->h; yy++)
                 for (int xx = 0; xx < g->w; xx++) {
-                    const int X = x - g->off + xx;
-                    if (X < 0 || X >= b.w || !mask[std::size_t(yy) * g->w + xx]) continue;
+                    const int X = x - g->off + xx, Y = yy + g->dy;
+                    if (X < 0 || X >= b.w || Y < 0 || Y >= b.h || !mask[std::size_t(yy) * g->w + xx]) continue;
                     const std::uint32_t c = t->pal[t->idx[std::size_t(g->y + yy) * t->w + g->x + xx] % t->pal.size()];
-                    std::uint32_t &d = b.px[std::size_t(yy) * b.w + X];
+                    std::uint32_t &d = b.px[std::size_t(Y) * b.w + X];
                     if ((c >> 24) > (d >> 24)) d = c;
                 }
         }
@@ -756,7 +757,7 @@ int entries(Mode m) {
     case kRecomp: return 3;
     case kSaves: return 3;
     case kGame: return 2;
-    case kVoice: return 3;
+    case kVoice: return current_release().five_languages ? 4 : 3;   // TEXT: the European disc
     case kTouch: return 2;
     case kDisplay: return 5;
     case kGraphics: return 5;
@@ -782,6 +783,20 @@ bool g_touch_entry = false;              // TOUCHSCREEN on GAME SETTINGS (instal
 // them loads (hle_system.cpp).
 constexpr BootAddr kSaveVoiceByte = A(0x0037011C) + 0x25;
 bool dxc_voice_english() { return !g_rt || g_rt->memory().load8(kSaveVoiceByte) != 0; }
+
+// LANGUAGE > TEXT (settings language): the PSP system language the games see. The game
+// reads it once, at its start, and keeps its texts and label textures loaded from then
+// on, so a new choice restarts it (language_leaving, language_restart).
+constexpr BootAddr kSaveData = A(0x37011C), kSaveShadow = A(0x390BEC);   // the save, and its copy from when OPTIONS opened
+constexpr BootAddr kFadeLevel = A(0x48661C);          // 0 clear .. 255 black
+int g_start_language = 1;                // settings' language when this program started
+unsigned g_language_saves = 0;           // saves written until then (saves_written)
+bool g_saves_replaced = false;           // SAVE FILE imported or erased the saves: the disk's count, not the game's
+std::uint32_t g_language_task = 0;       // OPTIONS was left with another language chosen: the title task
+// Each language by its own name, in its own letters (the font has no C with a cedilla).
+const char *language_name(int language) {
+    switch (language) { case 2: return "FRANCAIS"; case 3: return "ESPA\303\221OL"; case 4: return "DEUTSCH"; case 5: return "ITALIANO"; default: return "ENGLISH"; }
+}
 
 std::string size_text(int scale) {
     char b[48]; std::snprintf(b, sizeof b, "%dX  %d X %d", scale, 480 * scale, 272 * scale);
@@ -838,6 +853,7 @@ std::pair<std::string, std::string> entry_text(Mode m, int i) {
         if (i == 0) return {text(L_INF_HEALTH), text(s.infinite_health ? L_ON : L_OFF)};
         return {text(L_INF_HEARTS), text(s.infinite_hearts ? L_ON : L_OFF)};
     case kVoice: {
+        if (i == 3) return {text(L_TEXT), language_name(s.language)};
         static const int names[] = {L_DXC_VOICE, L_ROB_VOICE, L_SOTN_VOICE};
         const bool en = i == 0 ? dxc_voice_english() : (i == 1 ? s.voice_rob : s.voice_sotn) == 0;
         return {text(names[i]), text(en ? L_ENGLISH : L_JAPANESE)};
@@ -952,7 +968,8 @@ void build_labels() {
         if (has_values(g_mode)) {                                   // name and value in boxes, as VOICE LANGUAGE
             g_key.set_row(kScreenRows[i + 1], menu_text(t, name, touch), 256, kBoxW);
             const bool number = touch && i == 1;                       // SIZE: -9..+9
-            g_key.set_row(kValueRows[i], number ? number_text(t, settings().touch_size) : menu_text(t, value, touch), 256, kBoxW);
+            const int vt = g_mode == kVoice && i == 3 ? table_index(lang_dir(settings().language)) : t;   // TEXT: its own letters
+            g_key.set_row(kValueRows[i], number ? number_text(t, settings().touch_size) : menu_text(vt, value, touch), 256, kBoxW);
         } else {
             g_key.set_row(kScreenRows[i + 1], menu_text(t, name), 256);
             g_key.set_row(kValueRows[i], none, 256);
@@ -1062,6 +1079,16 @@ bool change(Mode m, int i, int dir) {
         case 0: if (g_rt) g_rt->memory().store8(kSaveVoiceByte, dxc_voice_english() ? 0 : 1); break;   // saved by the game
         case 1: s.voice_rob = s.voice_rob ? 0 : 1; save_settings(); break;
         case 2: s.voice_sotn = s.voice_sotn ? 0 : 1; save_settings(); break;
+        case 3:                                                     // in the menus' order: en fr ge it sp
+            {
+                static const int order[] = {1, 2, 4, 5, 3};
+                int k = 0;
+                while (k < 4 && order[k] != s.language) k++;
+                s.language = order[cycle(k, 0, 4)];
+            }
+            save_settings();
+            std::fprintf(stderr, "[recomp-menu] text language %d (running: %d)\n", s.language, config().language);
+            break;
         default: return false;
         }
     } else {
@@ -1070,6 +1097,45 @@ bool change(Mode m, int i, int dir) {
     (dir < 0 ? g_kick_left : g_kick_right) = dir < 0 ? -10 : 10;
     build_labels();
     return true;
+}
+
+// ---- A new text language: the game restarts -------------------------------------------
+// OPTIONS is being left (state 0x25C: fade out, 0x294: autosave if the save changed,
+// 0x194: the title menu). With another language chosen, the save is made to count as
+// changed, so that the game saves everything it holds, by its own autosave.
+void language_leaving(psprecomp::Runtime &rt, AllegrexContext &c) {
+    if (!current_release().five_languages || settings().language == g_start_language) return;
+    auto &m = rt.memory();
+    g_language_saves = saves_written();
+    // After an import or an erase, a save would put the old one back: restart without.
+    if (g_saves_replaced) --g_language_saves;
+    else m.store8(kSaveShadow, std::uint8_t(~m.load8(kSaveData)));
+    g_language_task = task(c);
+}
+// Back on the title menu (still black), with the save written: time to restart. A save
+// that was not written (no space, declined) keeps the game running: nothing is lost,
+// and the language comes with the next start.
+bool language_restart_due(psprecomp::Runtime &rt) {
+    if (!g_language_task) return false;
+    auto &m = rt.memory();
+    const std::uint32_t state = m.load32(g_language_task + 0x30);
+    if (state != 0x194 && state != 0x195) return false;
+    if (saves_written() != g_language_saves) return true;
+    std::fprintf(stderr, "[recomp-menu] the game was not saved: the new language comes with the next start\n");
+    g_language_task = 0;
+    return false;
+}
+// Starts BOOT.BIN again as the extras do on their way back: argument block "PSPDRAQ",
+// code (any but 1, a cold start): no logos, the save loaded, the title menu.
+void language_restart(psprecomp::Runtime &rt) {
+    g_language_task = 0;
+    auto &r = exit_request();
+    r.pending = true;
+    r.new_language = true;
+    r.path = "disc0:/PSP_GAME/SYSDIR/EBOOT.BIN";
+    r.args = {'P', 'S', 'P', 'D', 'R', 'A', 'Q', 0, 2, 0};
+    std::fprintf(stderr, "[recomp-menu] restarting in language %d\n", settings().language);
+    rt.stop("new language");
 }
 
 // ---- OPTIONS logic hooks ------------------------------------------------------------
@@ -1129,6 +1195,7 @@ void hook_confirm_check(psprecomp::Runtime &rt, AllegrexContext &c) {
     case kAskErase:
         if (i == 0) {
             const bool ok = g_services.erase_saves && g_services.erase_saves();
+            g_saves_replaced |= ok;
             std::fprintf(stderr, "[recomp-menu] erase saves: %s\n", ok ? "done (kept in save-backups)" : "failed");
         }
         go(rt, c, kSaves, 2);
@@ -1139,11 +1206,12 @@ void hook_confirm_check(psprecomp::Runtime &rt, AllegrexContext &c) {
 }
 
 void hook_confirmed(psprecomp::Runtime &rt, AllegrexContext &c) {     // OPTIONS: EXIT leaves
-    if (rt.memory().load32(task(c) + 0x3C) == kExit) rt.memory().store32(task(c) + 0x30, 0x25C);
+    if (rt.memory().load32(task(c) + 0x3C) == kExit) { rt.memory().store32(task(c) + 0x30, 0x25C); language_leaving(rt, c); }
     c.pc = kLogicNext;
 }
 
 void hook_cancel_check(psprecomp::Runtime &rt, AllegrexContext &c) {
+    if (g_mode == kMain && c.gpr[2] != 0) language_leaving(rt, c);
     if (g_mode == kMain || c.gpr[2] == 0) { c.pc = original(kCancelCheck); return; }
     const auto [m, cur] = parent(g_mode);
     go(rt, c, m, cur);
@@ -1381,6 +1449,7 @@ void hook_labels(psprecomp::Runtime &rt, AllegrexContext &c) {
 
 // Title menu: START GAME, ORIGINAL GAME, SOUND TEST (when unlocked), OPTIONS and END GAME.
 void hook_title_items(psprecomp::Runtime &rt, AllegrexContext &c) {
+    if (language_restart_due(rt)) rt.memory().store32(kFadeLevel, 255);   // black until the restart (native_menu_poll)
     const std::string dir = dir_now();
     if (g_press.load(dir) && g_press.rows.empty())
         g_press.set_row(kEndGameRow, render_text(kPressTables[press_index(dir)], kLabels[table_index(dir)][L_END_GAME], 8), 256);
@@ -1872,6 +1941,7 @@ void native_menu_folder_chosen(int action, const std::string &path) {
 }
 
 void native_menu_poll() {
+    if (g_rt && language_restart_due(*g_rt)) { language_restart(*g_rt); return; }
     // The save messages: put in place as soon as gl_pack.res is in memory (looked for
     // every frame at first, then every 15, until then), and kept there.
     if (g_rt) {
@@ -1892,7 +1962,7 @@ void native_menu_poll() {
     }
     if (path.empty()) return;                                        // cancelled
     bool ok = false;
-    if (action == 1 && g_services.import_saves) ok = g_services.import_saves(path);
+    if (action == 1 && g_services.import_saves) { ok = g_services.import_saves(path); g_saves_replaced |= ok; }
     if (action == 2 && g_services.export_saves) ok = g_services.export_saves(path);
     g_sound_later = ok ? kSoundConfirm : kSoundDenied;
 }
@@ -1948,6 +2018,7 @@ bool install_native_menu(psprecomp::Runtime &rt) {
     g_touch_entry = touch;
     if (int(hooks.size()) > kMaxHooks) return false;
     g_rt = &rt;
+    g_start_language = settings().language;
     for (const auto &h : hooks)
         if (!rt.lookup_function(h.first)) {
             std::fprintf(stderr, "[recomp-menu] code at %08X not found: off\n", h.first);

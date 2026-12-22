@@ -550,21 +550,27 @@ static bool warp_window() {
     return asked;
 }
 
-// Debug mode, paused: Richter's sub-weapon (debug_warp.cpp), by the pickups' codes
-// (checked on Claude's side: each given, its HUD icon read).
+// Debug mode, paused: the player's sub-weapon (debug_warp.cpp), by the pickups' codes
+// (Richter's checked on Claude's side: each given, its HUD icon read; Maria's read
+// from the pickups in a memory dump).
 static void subweapon_window() {
-    static const char *const names[] = {"none", "Dagger", "Axe", "Holy Water", "Cross", "Bible", "Stop Watch", "Key"};
-    static int code = 6;
+    static const char *const richter_names[] = {"none", "Dagger", "Axe", "Holy Water", "Cross", "Bible", "Stop Watch", "Key"};
+    static const char *const maria_names[] = {"none", "Cardinal", "Cat", "Turtle", "Dragon", "Musical Notes", "Egg"};
+    static int chosen[2] = {6, 1};                         // Richter's, Maria's
+    const bool maria = debug_subweapon_maria();
+    const char *const *names = maria ? maria_names : richter_names;
+    const int count = maria ? int(std::size(maria_names)) : int(std::size(richter_names));
+    int &code = chosen[maria ? 1 : 0];
     static std::string refused;
     const std::string why = debug_subweapon_unavailable();
     const ImVec2 size = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos(ImVec2(size.x - 8, size.y - 8), ImGuiCond_Always, ImVec2(1, 1));
     ImGui::SetNextWindowBgAlpha(0.85f);
-    ImGui::Begin("Sub-weapon (Richter)", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+    ImGui::Begin(maria ? "Sub-weapon (Maria)###subweapon" : "Sub-weapon (Richter)###subweapon", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                                       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoCollapse);
     ImGui::SetNextItemWidth(140);
     if (ImGui::BeginCombo("weapon", names[code])) {
-        for (int i = 0; i < int(sizeof names / sizeof names[0]); i++)
+        for (int i = 0; i < count; i++)
             if (ImGui::Selectable(names[i], i == code)) code = i;
         ImGui::EndCombo();
     }
@@ -574,7 +580,7 @@ static void subweapon_window() {
     if (!why.empty()) { ImGui::SameLine(); ImGui::TextDisabled("%s", why.c_str()); }
     else {
         const int held = debug_subweapon_held();
-        if (held >= 0 && held < int(sizeof names / sizeof names[0])) { ImGui::SameLine(); ImGui::TextDisabled("held: %s", names[held]); }
+        if (held >= 0 && held < count) { ImGui::SameLine(); ImGui::TextDisabled("held: %s", names[held]); }
     }
     if (!refused.empty()) ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", refused.c_str());
     ImGui::End();

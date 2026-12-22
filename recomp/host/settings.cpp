@@ -33,10 +33,12 @@ void clamp_all(Settings &s) {
     s.sotn_music_volume = std::clamp(s.sotn_music_volume, 0, 200);
     s.android_low_latency = std::clamp(s.android_low_latency, 0, 1);
     s.android_audio_frames = std::clamp(s.android_audio_frames, 0, 8192);
+    s.android_audio_min_frames = std::clamp(s.android_audio_min_frames, 0, 8192);
     s.wallpaper = std::clamp(s.wallpaper, 0, 7);
     s.sotn_size = std::clamp(s.sotn_size, 0, 2);
     s.infinite_health = s.infinite_health ? 1 : 0;
     s.infinite_hearts = s.infinite_hearts ? 1 : 0;
+    s.language = std::clamp(s.language, 1, 5);
     s.voice_rob = s.voice_rob ? 1 : 0;
     s.voice_sotn = s.voice_sotn ? 1 : 0;
     s.gpu_res = std::clamp(s.gpu_res, 0, 8);
@@ -92,10 +94,12 @@ bool load_settings() {
         else if (k == "sotn_music_volume") s.sotn_music_volume = n;
         else if (k == "android_low_latency") s.android_low_latency = n;
         else if (k == "android_audio_frames") s.android_audio_frames = n;
+        else if (k == "android_audio_min_frames") s.android_audio_min_frames = n;
         else if (k == "wallpaper") s.wallpaper = n;
         else if (k == "sotn_size") s.sotn_size = n;
         else if (k == "infinite_health") s.infinite_health = n;
         else if (k == "infinite_hearts") s.infinite_hearts = n;
+        else if (k == "language") s.language = n;
         else if (k == "voice_rob") s.voice_rob = n;
         else if (k == "voice_sotn") s.voice_sotn = n;
         else if (k == "perf_overlay") s.perf_overlay = n;
@@ -135,6 +139,7 @@ bool save_settings() {
         << "[game]\n"
         << "wallpaper=" << s.wallpaper << " # WALLPAPER TYPE: 1-6 the game's, 7 black (0 = take the save's)\n"
         << "sotn_size=" << s.sotn_size << " # SOTN SIZE in FULL display size: 0 original, 1 4:3, 2 3:2\n"
+        << "language=" << s.language << " # LANGUAGE > TEXT (European disc): 1 English, 2 French, 3 Spanish, 4 German, 5 Italian\n"
         << "voice_rob=" << s.voice_rob << " # VOICE LANGUAGE: Rondo of Blood's voices, 0 English, 1 Japanese\n"
         << "voice_sotn=" << s.voice_sotn << " # VOICE LANGUAGE: Symphony of the Night's voices, 0 English, 1 Japanese\n"
         << "infinite_health=" << s.infinite_health << " # CHEATS: 1 = Richter's health is refilled every frame (main game)\n"
@@ -143,6 +148,7 @@ bool save_settings() {
         << "sotn_music_volume=" << s.sotn_music_volume << " # Symphony of the Night's music, percent (100 = original; voices and effects unchanged)\n"
         << "android_low_latency=" << s.android_low_latency << " # Android: 1 the system's low-latency sound output, 0 its power-saving one (more delay)\n"
         << "android_audio_frames=" << s.android_audio_frames << " # Android: the sound device's buffer in frames (0 = the system's own size)\n"
+        << "android_audio_min_frames=" << s.android_audio_min_frames << " # Android: with the line above 0, the system's size but not below this (crackling: raise it; sound delay: lower it; 0 = no floor)\n"
         << "[input]\n"
         << "control_both=" << s.control_both << "      # 1: the analog stick also works as the directional buttons\n"
         << "touch_controls=" << s.touch_controls << "    # Android: on-screen controls: 0 off, 1 always, 2 automatic (hidden while a controller is used)\n"
@@ -164,6 +170,7 @@ void restore_default_settings() {
     g_settings.iso_path = kept.iso_path;
     g_settings.wallpaper = kept.wallpaper;
     g_settings.sotn_size = kept.sotn_size;
+    g_settings.language = kept.language;                        // the running game's: changing it needs a restart
     save_settings();
 }
 }  // namespace aljibaxc

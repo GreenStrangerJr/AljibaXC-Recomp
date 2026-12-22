@@ -28,14 +28,17 @@ std::string debug_warp_request(int area, bool keep_save);
 // The last warp's state, for the debug window ("" before the first).
 std::string debug_warp_status();
 
-// Debug mode: Richter's sub-weapon (main game). Why one cannot be given now (""
-// when it can: Richter is in the stage).
+// Debug mode: the player's sub-weapon (main game, Richter or Maria). Why one cannot
+// be given now ("" when it can: the player is in the stage).
 std::string debug_subweapon_unavailable();
-// Gives Richter the sub-weapon `code` (the pickups' codes, 1..7; 0 takes it away),
+// Gives the player the sub-weapon `code` (the pickups' codes, Richter 1..7, Maria
+// 1..6, each with their own; 0 takes it away),
 // as picking it up does, without dropping the old one. In the recording, so a
 // replay does it at the same pad read. Returns "" or why it was refused.
 std::string debug_subweapon_give(int code);
-// The code Richter holds, -1 when he is not in a stage.
+// The code the player holds, -1 when not in a stage.
 int debug_subweapon_held();
+// Whether the player is Maria (false when not in a stage).
+bool debug_subweapon_maria();
 
 }  // namespace aljibaxc

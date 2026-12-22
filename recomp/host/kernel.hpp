@@ -157,6 +157,10 @@ public:
     std::string describe() const;
     std::uint64_t switches() const { return switch_count_; }
     std::uint64_t idle_us() const { return idle_us_; }      // real time spent waiting (real-time clock)
+    // AljibaXC: the presenter reports each new picture (the game flipped at this vblank) and how many
+    // vblanks a picture should take (1 at 60 fps, 2 at 30). The Android performance hint reports the
+    // work per picture with it, so a late picture asks for more clock (docs/OPTIMIZATION_PLAN.md, L1).
+    void note_flip(unsigned vblanks_per_picture) { flip_pending_ = true; flip_vblanks_ = vblanks_per_picture; }
     // Exclusive section: the current thread is not preempted (other ready threads,
     // interrupts included, wait until it ends). If that thread blocks anyway,
     // scheduling goes on normally and the section is marked broken.
@@ -200,6 +204,8 @@ private:
     std::uint64_t switch_count_{}, ready_counter_{};
     unsigned idle_vblanks_{};
     std::uint64_t idle_us_{};
+    bool flip_pending_ = false;
+    unsigned flip_vblanks_ = 1;
     Thread *exclusive_{};
     bool exclusive_broken_{};
     void (*exclusive_broken_hook_)(const char *thread) = nullptr;

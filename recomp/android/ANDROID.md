@@ -68,7 +68,9 @@ APK is packed without Gradle (javac, d8, aapt2, zipalign, apksigner).
 - Sound: the device is opened at the system output's own rate and buffer size
   (AudioManager), in Android's low-latency mode. settings.ini `[audio]`
   `android_low_latency` (1; 0 the power-saving mode, which delays the sound) and
-  `android_audio_frames` (0 = the system's buffer size, or a size in frames). The
+  `android_audio_frames` (0 = the system's buffer size, or a size in frames) and
+  `android_audio_min_frames` (512; with the line before at 0, the buffer is not smaller than this:
+  crackling means raise it, delay means lower it; 0 = no floor, as in 1.01). The
   log's `[sdl] audio` lines say what the device was opened with.
 - Switching between the game menu, Rondo of Blood and Symphony of the Night
   restarts the app's process (sceKernelLoadExec, as on the desktop): the

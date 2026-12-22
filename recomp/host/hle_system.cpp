@@ -183,6 +183,7 @@ std::vector<std::uint8_t> load_save_file(const fs::path &dir, const fs::path &fi
 constexpr std::size_t kSaveVoice = 0x25;
 int g_save_voice = -1;
 int g_dxc_voice = -1;
+unsigned g_saves_written = 0;
 
 void savedata(Runtime &rt, std::uint32_t p) {
     auto &m = rt.memory();
@@ -235,6 +236,7 @@ void savedata(Runtime &rt, std::uint32_t p) {
         out.write(reinterpret_cast<const char *>(stored.data()), std::streamsize(stored.size()));
         if (!out) result = 0x80110385;
         out.close();
+        if (!result && out) ++g_saves_written;
         // The rest of a PSP save folder: PARAM.SFO plus the game's icon/background/sound.
         auto sfo = make_param_sfo(rt, p, dir.filename().string(), file.filename().string());
         if (key && !plain_saves) {
@@ -277,6 +279,7 @@ void savedata(Runtime &rt, std::uint32_t p) {
 
 }  // namespace
 
+unsigned saves_written() { return g_saves_written; }
 void set_save_voice(int english) { g_save_voice = english; g_dxc_voice = -1; }
 
 void register_system(Binder &b) {

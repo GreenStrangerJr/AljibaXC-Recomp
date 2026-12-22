@@ -42,6 +42,8 @@ public:
     void ge_command(std::uint32_t pc, std::uint32_t cmd, std::uint32_t data) override;
     void list_done() override;
     void list_resumed() override;
+    void ge_run_begin() override;
+    void ge_run_end() override;
     void present(std::uint32_t fb, std::uint32_t width, std::uint32_t fmt) override;
     void flip(std::uint32_t fb, std::uint32_t width, std::uint32_t fmt) override;
     // Reads the last presented frame (RGBA, the renderer's internal size).
@@ -57,8 +59,23 @@ public:
     // The kernel is about to wait until `wake`: present interpolated frames due
     // before it (Yakumo's present_until, which sleeps up to each).
     void idle_until(std::chrono::steady_clock::time_point wake);
-    struct Stats { std::uint64_t draws = 0, presents = 0, transfers = 0; double list_ms = 0, present_ms = 0; } stats;
+    // flips: new game frames (the game flipped) seen at a present; repeats_skipped: presents of an
+    // unchanged picture not made (Android, see present()).
+    // For the GE-worker design (docs/RESEARCH.md, option 6): what would force the game thread to wait for a
+    // worker. lists: list runs (EnQueue / UpdateStallAddr); transfers: block transfers (a GPU readback each);
+    // readback_ms: time in those readbacks; writebacks / writeback_ms: the shown picture copied into guest VRAM.
+    struct Stats { std::uint64_t draws = 0, presents = 0, transfers = 0, flips = 0, repeats_skipped = 0, lists = 0, writebacks = 0;
+                   double list_ms = 0, present_ms = 0, readback_ms = 0, writeback_ms = 0; } stats;
     void shutdown();
+    // The render worker's counters since the start (VulkanRenderer::WorkerStats; all zero while it is off).
+    struct WorkerCounts { double queued = 0, inline_target = 0, inline_other = 0, drains = 0, full_waits = 0, high_water = 0, drain_ms = 0; };
+    [[nodiscard]] WorkerCounts worker_counts() const;
+    // GeState's refreshes of the DrawCall's state (slice B1) and check-mode failures, since the start.
+    [[nodiscard]] std::uint64_t ge_state_copies() const;
+    [[nodiscard]] std::uint64_t ge_state_check_failures() const;
+    // The renderer's state cache (slice B2): hits, misses, ineligible draws, check-mode failures, since the start.
+    struct StateCacheCounts { double hits = 0, misses = 0, ineligible = 0, failures = 0; };
+    [[nodiscard]] StateCacheCounts state_cache_counts() const;
     // The settings menu: the renderer (its ImGui hooks), applying settings()
     // while the game is paused, and pausing the frame schedule.
     aljibaxc::core::gpu::VulkanRenderer *renderer() const { return renderer_.get(); }
@@ -71,6 +88,8 @@ private:
     std::unique_ptr<aljibaxc::core::gpu::GeState> ge_;
     bool ready_ = false, list_open_ = false;
     bool new_frame_ = false;      // lists ran since the last present
+    std::chrono::steady_clock::time_point run_start_{};   // ge_run_begin (list work is timed per run)
+    unsigned run_depth_ = 0;
     std::vector<std::pair<int, int>> picks_;
     int pick_frames_ = 0;          // frames the picks stay armed
     std::uint32_t last_fb_ = 0;   // display address at the last present (a change = the game flipped)

@@ -239,6 +239,9 @@ struct DrawCall {
     std::uint32_t raw_count{};
     std::uint32_t raw_stride{};
     const float *bone_matrices{};
+    // AljibaXC: moves whenever GeState refreshed the state fields above (the texture, the matrices, the
+    // lighting and fog, the rest): a draw with the same serial as the one before has the same state.
+    std::uint64_t state_serial{};
 };
 
 // Where each field of a vertex of `vertex_type` lies in its bytes, as
@@ -270,6 +273,13 @@ struct BlockTransfer {
     std::uint32_t height{};
     std::uint32_t bytes_per_pixel{};
 };
+
+// AljibaXC: geometry reuse statistics (ALJIBAXC_GE_REUSE_STATS=1, diagnostics only): how many
+// draws read vertex data identical to a draw of the last two presented frames (same address,
+// vertex type, count, bytes, and for skinned or morphed draws the same bones/weights), i.e.
+// what a decoded-vertex cache could skip. Call once per presented frame; prints a "[reuse]"
+// line to stderr about every 120 frames. Does nothing while the switch is off.
+void geometry_reuse_next_frame();
 
 // Executes display lists and reports the draw calls they produce. The backend
 // installs a sink; with no sink the lists are still parsed (for callbacks).
@@ -321,6 +331,10 @@ public:
     [[nodiscard]] std::uint32_t view_matrix_source() const noexcept { return view_matrix_source_; }
     [[nodiscard]] std::uint64_t vertex_count() const noexcept { return vertex_count_; }
     [[nodiscard]] std::uint64_t unhandled_command_count() const noexcept { return unhandled_commands_; }
+    // AljibaXC (docs/RENDER_PLAN.md, slice B1): draws that had to refresh the DrawCall's state fields, and
+    // (ALJIBAXC_CHECK_GE_STATE=1) the fields found different from the live state. The rest reused it.
+    [[nodiscard]] std::uint64_t state_copy_count() const noexcept { return state_copies_; }
+    [[nodiscard]] std::uint64_t state_check_failures() const noexcept { return state_check_failures_; }
 
 private:
     // Resolves a display-list address operand against BASE and OFFSET_ADDR.
@@ -332,6 +346,22 @@ private:
     void trace_unhandled(std::uint32_t command, std::uint32_t data);
     void draw_primitive(const GuestMemory &memory, std::uint32_t data);
     void draw_bezier_or_spline(std::uint32_t command);
+
+    // AljibaXC: which groups of the DrawCall's state fields a command may have changed. draw_primitive()
+    // copies only the groups whose bit is set (the whole state used to be copied for every PRIM, ~1 KB);
+    // a command no group lists changes none. ALJIBAXC_CHECK_GE_STATE=1 compares the DrawCall against the
+    // live state at every draw; ALJIBAXC_GE_STATE_COPY_ALL=1 copies everything as before.
+    static constexpr std::uint32_t kDirtyTexture = 1u;
+    static constexpr std::uint32_t kDirtyWorld = 2u;
+    static constexpr std::uint32_t kDirtyView = 4u;
+    static constexpr std::uint32_t kDirtyProjection = 8u;
+    static constexpr std::uint32_t kDirtyTextureMatrix = 16u;
+    static constexpr std::uint32_t kDirtyLighting = 32u;   // lights, material, fog and their versions
+    static constexpr std::uint32_t kDirtyMisc = 64u;       // target, blend, depth, tests, viewport, culling, clear
+    static constexpr std::uint32_t kDirtyAll = 127u;
+    static const std::array<std::uint8_t, 256> kDirtyTable;
+    void refresh_call_state(DrawCall &call);
+    void check_call_state(const DrawCall &call);
 
     std::array<std::uint32_t, 256> registers_{};
     RenderTarget target_{};
@@ -387,6 +417,10 @@ private:
     bool raw_vertices_{};
     bool raw_also_decoded_{};
     bool full_skinning_span_{};
+    std::uint32_t dirty_{kDirtyAll};   // groups of call_'s state fields out of date
+    std::uint64_t state_serial_{};
+    std::uint64_t state_copies_{};
+    std::uint64_t state_check_failures_{};
 };
 
 // Copies the game makes out of VRAM with the DMA controller, remembered for

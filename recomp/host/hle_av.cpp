@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // sceDisplay, sceGe_user, sceCtrl, sceAudio, sceSasCore, sceAtrac3plus, sceMpeg.
+#include "fast_mem.hpp"
 #include "backends.hpp"
 #include <cctype>
 #include <cstdlib>
@@ -275,6 +276,7 @@ std::uint64_t scroll_texture(psprecomp::GuestMemory &m, const GeList &l) {
 void ge_run(Runtime &rt, int id) {
     GeList &l = g_lists[id];
     auto &m = rt.memory();
+    const FastMem fm(rt);   // the list words through a pointer: one out-of-line GuestMemory::load32 per GE command was ~3% of the A51's heavy-part samples
     g_video->list_resumed();
     if (timeline_on()) {
         char what[64]; std::snprintf(what, sizeof what, "GE list %08X runs%s", l.pc, fps60_in_extra_frame() ? " (extra frame)" : "");
@@ -282,7 +284,7 @@ void ge_run(Runtime &rt, int id) {
     }
     for (int guard = 0; guard < 4'000'000 && !l.done; ++guard) {
         if (l.stall && phys(l.pc) == phys(l.stall)) return;     // wait for UpdateStallAddr
-        std::uint32_t w = m.load32(phys(l.pc));
+        std::uint32_t w = fm.load32(phys(l.pc));
         std::uint32_t cmd = w >> 24, data = w & 0xFFFFFFu, here = l.pc;
         l.pc += 4;
         auto target = [&] { return ((l.base | data) + l.offset) & ~3u; };
@@ -302,7 +304,7 @@ void ge_run(Runtime &rt, int id) {
                 if (l.extra) fps60_withheld_callback();
                 else kernel().raise_interrupt(it->second.signal_func, data & 0xFFFF, it->second.signal_arg);
             }
-            if ((m.load32(phys(l.pc)) >> 24) == 0x0C) l.pc += 4;
+            if ((fm.load32(phys(l.pc)) >> 24) == 0x0C) l.pc += 4;
             break;
         }
         case 0x0F: l.finish_pending = true; l.finish_data = data & 0xFFFF; break;   // FINISH
@@ -461,6 +463,13 @@ void ge_run(Runtime &rt, int id) {
     }
 }
 
+// ge_run, timed as a whole for the renderer's statistics (the call sites below).
+void ge_run_timed(Runtime &rt, int id) {
+    g_video->ge_run_begin();
+    ge_run(rt, id);
+    g_video->ge_run_end();
+}
+
 // ---------------- audio / SAS / Atrac
 struct AudioCh {
     bool used{}; std::uint32_t samples{}; std::uint32_t fmt{};
@@ -568,7 +577,7 @@ void register_av(Binder &b) {
         static const bool keep_cbs = [] { const char *e = std::getenv("ALJIBAXC_FPS60_EXTRA_CALLBACKS"); return e && *e == '1'; }();
         l.extra = !keep_cbs && fps60_take_extra_list(l.pc);
         g_lists[id] = l;
-        ge_run(rt, id);
+        ge_run_timed(rt, id);
         ret(c, std::uint32_t(id));
         kernel().yield_if_preempted(c);          // let a finish interrupt run now
     };
@@ -578,7 +587,7 @@ void register_av(Binder &b) {
         auto it = g_lists.find(sarg(c, 0));
         if (it == g_lists.end()) { ret(c, 0x80000100); return; }
         it->second.stall = arg(c, 1);
-        ge_run(rt, it->first);
+        ge_run_timed(rt, it->first);
         ret(c, 0);
         kernel().yield_if_preempted(c);
     });

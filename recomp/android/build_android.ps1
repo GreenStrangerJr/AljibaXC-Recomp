@@ -39,7 +39,11 @@ param(
     [int]$Jobs = 0,                                  # concurrent AOT unit compiles (0 = from RAM)
     [switch]$Install,                                # install the APK on the connected device with adb
     [switch]$NoAot,                                  # build without the generated code (quick test of the app itself)
+    [switch]$AotProduction,                          # generated code without the write-watch / chain diagnostics (every unit rebuilds; ALJIBAXC_TRACE_WRITE_* then do nothing)
     [switch]$Release,                                # the APK to publish, signed with the release key
+    [ValidateSet("Off", "Generate", "Use")]
+    [string]$Pgo = "Off",                            # profile-guided optimisation: Generate = instrumented build (records aljibaxc-pgo-*.profraw), Use = built with $PgoData
+    [string]$PgoData = "",                           # the merged profile (default: ..\builds\pgo\aljibaxc.profdata beside the project folder)
     [string]$Keystore = ""                           # the release key (default: ALJIBAXC_RELEASE_KEYSTORE or %USERPROFILE%\.aljibaxc-release\aljibaxc-release.keystore)
 )
 $ErrorActionPreference = "Stop"
@@ -50,9 +54,13 @@ if (-not $WorkDir) {
     if ("$Root" -match ' ') { $WorkDir = Join-Path (Split-Path -Qualifier "$Root") "aljibaxc-work" } else { $WorkDir = "$Root" }
 }
 $Deps = Join-Path $WorkDir "deps"
+if (-not $PgoData) { $PgoData = Join-Path (Split-Path -Parent "$Root") "builds\pgo\aljibaxc.profdata" }
+if ($Pgo -eq "Use" -and -not (Test-Path $PgoData)) { throw "-Pgo Use: no profile at $PgoData (record one with -Pgo Generate, then tools\android_capture.ps1 -Test pgo -Phase fetch)" }
+if ($Pgo -eq "Use") { $PgoData = (Resolve-Path $PgoData).Path }
 . (Join-Path $Root "recomp\release\release_common.ps1")   # also the test copy (Copy-AljibaXCTestBuild)
 if ($Release) {
     if ($NoAot) { throw "-Release needs the game code: leave out -NoAot" }
+    if ($Pgo -eq "Generate") { throw "-Release cannot be the instrumented build: leave out -Pgo Generate" }
     $relVersion = Get-AljibaXCVersion "$Root"
     Assert-CleanCheckout "$Root"
     if (-not (Test-Path (Join-Path $Root "docs\releases\v$relVersion.md"))) { throw "no release notes: docs\releases\v$relVersion.md" }
@@ -189,7 +197,8 @@ Set-Content -Path $toolsNote -Value $tools
       "-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$(Join-Path $ndk 'build\cmake\android.toolchain.cmake')" `
       "-DVCPKG_TARGET_TRIPLET=$triplet" "-DVCPKG_OVERLAY_TRIPLETS=$triplets" `
       "-DANDROID_ABI=arm64-v8a" "-DANDROID_PLATFORM=android-29" `
-      "-DPSPRECOMP_DIR=$PspRecomp" @AotArgs
+      "-DPSPRECOMP_DIR=$PspRecomp" "-DALJIBAXC_AOT_PRODUCTION=$(if ($AotProduction) { 'ON' } else { 'OFF' })" @AotArgs `
+      "-DALJIBAXC_ANDROID_PGO=$($Pgo.ToUpperInvariant())" "-DALJIBAXC_ANDROID_PGO_DATA=$(if ($Pgo -eq 'Use') { $PgoData } else { '' })"
 Check "configure"
 & $cmakeExe --build $build
 Check "build"

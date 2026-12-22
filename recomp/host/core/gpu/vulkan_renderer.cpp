@@ -39,6 +39,10 @@
 #if defined(__ANDROID__)
 #include <sys/system_properties.h>
 #endif
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#endif
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -71,6 +75,9 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <intrin.h>   // _mm_pause (the render worker's spin wait)
+#endif
 
 namespace aljibaxc::core::gpu {
 namespace {
@@ -927,6 +934,8 @@ struct VulkanRenderer::Impl {
     // Set when the swapchain may no longer suit the surface (a suboptimal
     // present, a turned display); see check_swapchain().
     bool swapchain_check{};
+    // When the game's picture last went to the window (VulkanRenderer::repeat_present_needed).
+    std::chrono::steady_clock::time_point last_game_present{};
 
     // Display settings.
     settings::PresentMode requested_present{settings::PresentMode::Fifo};
@@ -1039,6 +1048,10 @@ struct VulkanRenderer::Impl {
         // (keyed by guest depth address); see shared_depths.
         std::map<std::uint32_t, VkFramebuffer> depth_framebuffers;
         bool initialized{};
+        // AljibaXC (render worker): a draw into this target was handed over (or its contents were
+        // made): what find_framebuffer_texture checks on the game thread instead of `initialized`,
+        // which the worker sets while it records the first pass.
+        bool front_used{};
         // The guest's view of the buffer when it was last drawn to: row length
         // in pixels and pixel format (0:5650 1:5551 2:4444 3:8888).
         std::uint32_t stride{512u};
@@ -1535,6 +1548,34 @@ struct VulkanRenderer::Impl {
             std::memcmp(&a.push, &b.push, sizeof(PushConstants)) == 0;
     }
 
+    // AljibaXC (docs/RENDER_PLAN.md, slice B2): what a draw's state alone decides, kept for the next draw with the same
+    // state (DrawCall::state_serial, set by GeState when any state field was refreshed). Direct, non-raw, 3D draws
+    // only. A draw reuses it when every input below is the same; ALJIBAXC_NO_STATE_CACHE=1 turns it off and
+    // ALJIBAXC_CHECK_STATE_CACHE=1 computes everything as before and compares it with the cached values.
+    struct StateCache {
+        bool valid{};
+        // Inputs.
+        std::uint64_t serial{};
+        VkDescriptorSet texture{};
+        bool texture_opaque{};
+        std::uint8_t edges{};
+        std::uint32_t width{}, height{};
+        std::uint32_t flags{};     // settings and switches the values depend on
+        bool sprites{};            // PrimitiveType::Sprites (the key's cull bit)
+        bool vertex_color{};       // DrawCall::has_vertex_color
+        // Values.
+        PipelineKey key{};         // before the opaque-blend adjustment
+        PushConstants push{};
+        bool have_geometry{};
+        VkViewport viewport{};
+        VkRect2D scissor{};
+        std::array<float, 4> blend{};
+        std::array<VkPipeline, 2> pipeline{};   // by "every vertex alpha is 255"
+        std::array<bool, 2> have_pipeline{};
+    };
+    StateCache state_cache;
+    StateCacheStats state_cache_stats;
+
     // Frame interpolation (#39; frame_interpolation.hpp, frame_pacing.hpp).
     //
     // While it is on, each frame is recorded as it is drawn: a summary of
@@ -1993,7 +2034,7 @@ struct VulkanRenderer::Impl {
     void request_display_rate();
     // `overwritten`: bit 0, the pass's first draw writes every pixel's colour
     // and alpha; bit 1, every pixel's depth.
-    void begin_pass(std::uint32_t address, std::uint32_t overwritten = 0u, std::uint32_t depth_address = 0u);   // AljibaXC: depth
+    void begin_pass(std::uint32_t address, std::uint32_t overwritten = 0u, std::uint32_t depth_address = 0u, Target *known = nullptr);   // AljibaXC: depth
     void end_pass();
     VkPipeline pipeline_for(const PipelineKey &key);
     Texture &texture_for(const GuestMemory &memory, const DrawCall &call);
@@ -2011,6 +2052,56 @@ struct VulkanRenderer::Impl {
     // draws: the STAGE title's ~900 wavy text pieces), 0 for none.
     std::uint32_t self_sample_run{};
     void snapshot_guest_words(const GuestMemory &memory, std::uint32_t address, Target &target);
+    // AljibaXC (render worker, docs/RENDER_WORKER.md): submit() in two halves. resolve_draw()
+    // is the game thread's: it reads guest memory (the render-target and texture lookups, the
+    // target's guest-word snapshot) and keeps the texture cache and the targets' guest-side
+    // fields. submit_back() takes the draw and what resolve_draw() found and reads no guest
+    // memory, except on the slow path (`framebuffer` found: `memory` is set and used) and the
+    // ALJIBAXC_TRACE_FB_TEXTURES trace. For now both run one after the other on the game thread.
+    struct DrawResolved {
+        FramebufferTexture framebuffer{};   // the render target the draw samples, if any
+        VkDescriptorSet texture{};          // the texture's descriptor, when no render target is sampled
+        bool texture_resolved{};
+        bool texture_opaque{};
+        std::uint8_t edges{};
+        bool first_in_frame{};              // the first draw into its target in this frame
+        Target *target{};                   // the render target it draws into (made by resolve_draw)
+        bool deferred{};                    // handed to the render worker; the game thread already bumped draw_serial
+        const GuestMemory *memory{};        // for the slow path and traces only
+    };
+    [[nodiscard]] bool resolve_draw(const DrawCall &call, const GuestMemory &memory, DrawResolved &out);
+    void submit_back(const DrawCall &call, const DrawResolved &resolved);
+
+    // AljibaXC (render worker, ALJIBAXC_RENDER_THREAD=1; docs/RENDER_WORKER.md): submit_back() on a
+    // thread of its own. The game thread hands over each draw it has resolved (an owned copy in a ring),
+    // the worker records them in order into the frame's command buffer. Everything else that touches
+    // the renderer's state first waits until the ring is empty (drain_worker()); draws that need more
+    // than the fast path (they sample a render target, raw vertices, frame replay) drain and run inline.
+    struct RenderWorker {
+        struct Slot {
+            DrawCall call;
+            DrawResolved resolved;
+        };
+        static constexpr std::uint64_t kSlots = 2048u;   // a power of two
+        static constexpr std::uint64_t kBatch = 32u;     // records handed over at a time
+        std::vector<Slot> slots = std::vector<Slot>(kSlots);
+        alignas(64) std::atomic<std::uint64_t> head{0};   // records handed over (game thread writes)
+        alignas(64) std::atomic<std::uint64_t> tail{0};   // records recorded (worker writes)
+        std::uint64_t filled{0};                          // records written, handed over or not (game thread)
+        std::mutex lock;
+        std::condition_variable wake;
+        std::atomic<bool> sleeping{false};
+        std::atomic<bool> stop{false};
+        std::thread thread;
+    };
+    std::unique_ptr<RenderWorker> worker;
+    WorkerStats worker_stats;
+    [[nodiscard]] static bool render_thread_allowed();
+    void worker_enqueue(const DrawCall &call, const DrawResolved &resolved);
+    void worker_publish();
+    void worker_main();
+    void drain_worker();   // the game thread's: returns once everything handed over is recorded
+    void stop_worker();
     Texture create_texture(std::uint32_t width, std::uint32_t height, const std::uint32_t *pixels);
     // The image, view and descriptor of a texture, with no pixels yet.
     Texture create_texture_image(std::uint32_t width, std::uint32_t height);
@@ -3776,6 +3867,7 @@ void VulkanRenderer::Impl::initialize_layouts(VkCommandBuffer commands, Target &
     transition(commands, target.depth, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         depth_aspect());
     target.initialized = true;
+    target.front_used = true;
 }
 
 void VulkanRenderer::Impl::destroy_upload() {
@@ -3873,9 +3965,11 @@ void VulkanRenderer::Impl::destroy_shared_depths() {
     current_depth = 0u;
 }
 
-void VulkanRenderer::Impl::begin_pass(std::uint32_t address, std::uint32_t overwritten, std::uint32_t depth_address) {
+void VulkanRenderer::Impl::begin_pass(
+    std::uint32_t address, std::uint32_t overwritten, std::uint32_t depth_address, Target *known) {
     std::string error;
-    Target *target = target_for(address, error);
+    // `known`: the render worker's draws bring their target, so it never touches the map the game thread adds to.
+    Target *target = known != nullptr ? known : target_for(address, error);
     if (target == nullptr) return;
     if (!target->initialized) {
         // Attachments are loaded, not cleared, so a new target starts undefined:
@@ -4932,7 +5026,7 @@ VulkanRenderer::Impl::FramebufferTexture VulkanRenderer::Impl::find_framebuffer_
     Target *best = nullptr;
     std::uint32_t best_base = 0u;
     for (auto &[address, target] : targets) {
-        if (!target.initialized || target.guest_words.empty()) continue;
+        if (!target.front_used || target.guest_words.empty()) continue;   // front_used: see Target
         const std::uint32_t bytes_per_pixel = framebuffer_bytes_per_pixel(target.format);
         if (texture_bits_per_pixel(texture.format) != bytes_per_pixel * 8u) continue;
         const std::uint32_t base = GuestMemory::canonical(address);
@@ -5925,6 +6019,7 @@ bool VulkanRenderer::Impl::self_test(std::string &detail) {
 // hands each one here: the renderer follows the window's size, display and
 // safe area, and F3 toggles the performance overlay. Input is the host's.
 void VulkanRenderer::handle_event(const SDL_Event &event) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_ || impl_->window == nullptr) return;
     if (event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || event.type == SDL_EVENT_WINDOW_FOCUS_GAINED ||
         (event.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED &&
@@ -6062,6 +6157,7 @@ void VulkanRenderer::Impl::resize_targets(VkExtent2D extent) {
             transition(commands, target->depth, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, depth_aspect());
             target->initialized = true;
+            target->front_used = true;
         }
     });
     for (auto &[address, old_target] : old_targets) destroy_target(old_target);
@@ -6073,6 +6169,7 @@ void VulkanRenderer::Impl::resize_targets(VkExtent2D extent) {
 }
 
 void VulkanRenderer::set_internal_scale(std::uint32_t scale) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_) return;
     impl_->requested_scale = std::min(scale, settings::kMaxInternalScale);
     impl_->resize_now = true;
@@ -6080,6 +6177,7 @@ void VulkanRenderer::set_internal_scale(std::uint32_t scale) {
 }
 
 void VulkanRenderer::set_window_scale(std::uint32_t scale) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_ || impl_->window == nullptr) return;
     scale = std::clamp<std::uint32_t>(scale, 1u, settings::kMaxWindowScale);
     if ((SDL_GetWindowFlags(impl_->window) & SDL_WINDOW_FULLSCREEN) != 0u) return;
@@ -6088,6 +6186,7 @@ void VulkanRenderer::set_window_scale(std::uint32_t scale) {
 }
 
 void VulkanRenderer::set_fullscreen(bool fullscreen) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_ || impl_->window == nullptr) return;
 #if defined(__ANDROID__)
     fullscreen = true;
@@ -6097,6 +6196,7 @@ void VulkanRenderer::set_fullscreen(bool fullscreen) {
 }
 
 void VulkanRenderer::set_present_mode(settings::PresentMode mode) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_) return;
     impl_->requested_present = mode;
     impl_->swapchain_dirty = true;
@@ -6112,6 +6212,7 @@ bool VulkanRenderer::supports_present_mode(settings::PresentMode mode) const {
 }
 
 void VulkanRenderer::set_aspect(settings::Aspect aspect) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_) return;
     impl_->aspect = aspect;
     impl_->update_picture_rect();
@@ -6141,10 +6242,12 @@ std::array<std::uint32_t, 2> VulkanRenderer::target_size() const noexcept {
 }
 
 void VulkanRenderer::set_sharp_screen(bool sharp) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (impl_) impl_->sharp_screen = sharp;
 }
 
 void VulkanRenderer::set_texture_pack(bool enabled) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     // Applied at the next begin_frame(), where no frame is being recorded.
     if (impl_) impl_->pack_wanted = enabled;
 }
@@ -6160,10 +6263,12 @@ std::string VulkanRenderer::texture_pack_status() const {
 }
 
 void VulkanRenderer::reload_texture_pack() {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (impl_) impl_->pack_reload = true;
 }
 
 void VulkanRenderer::hold_texture_pack(bool hold) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (impl_) impl_->pack_held = hold;
 }
 
@@ -6181,6 +6286,7 @@ std::string VulkanRenderer::texture_pack_folder() const {
 }
 
 void VulkanRenderer::set_sharp_textures(bool sharp) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     Impl &impl = *impl_;
     if (!impl.ready || impl.recording || impl.sharp_textures == sharp) return;
     impl.sharp_textures = sharp;
@@ -6220,6 +6326,7 @@ void VulkanRenderer::set_perf_overlay(bool visible) {
 }
 
 void VulkanRenderer::capture_window(const std::filesystem::path &path) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_ || !impl_->ready) return;
     if ((impl_->swapchain_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0u) {
         std::cout << "[render] this swapchain cannot be read back; no window capture\n";
@@ -6240,6 +6347,7 @@ void VulkanRenderer::capture_window(const std::filesystem::path &path) {
 }
 
 bool VulkanRenderer::initialize_ui(std::string &error) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     Impl &impl = *impl_;
     if (!impl.ready) {
         error = "no renderer";
@@ -6309,6 +6417,7 @@ bool VulkanRenderer::initialize_ui(std::string &error) {
 }
 
 void VulkanRenderer::shutdown_ui() {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     Impl &impl = *impl_;
     if (!impl.ui_ready) return;
     vkDeviceWaitIdle(impl.device);
@@ -6321,10 +6430,12 @@ void VulkanRenderer::shutdown_ui() {
 }
 
 void VulkanRenderer::begin_ui_frame() {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (impl_ && impl_->ui_ready) ImGui_ImplVulkan_NewFrame();
 }
 
 void VulkanRenderer::set_ui_draw_data(ImDrawData *draw_data) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (impl_) impl_->ui_draw_data = draw_data;
 }
 
@@ -6336,6 +6447,7 @@ bool VulkanRenderer::game_rect(int &x, int &y, int &width, int &height) const {
 }
 
 void VulkanRenderer::present_ui(bool show_game) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     Impl &impl = *impl_;
     if (!impl.ready) return;
     if (!impl.recording) begin_frame();
@@ -6350,6 +6462,7 @@ void VulkanRenderer::present_ui(bool show_game) {
 }
 
 void VulkanRenderer::begin_frame() {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     Impl &impl = *impl_;
     if (!impl.ready || impl.recording) return;
     if (impl.health->compat_wanted.load(std::memory_order_relaxed)) impl.apply_compat_request();
@@ -6430,6 +6543,7 @@ void VulkanRenderer::begin_frame() {
 
 void VulkanRenderer::upload_frame(std::uint32_t display_address, const std::uint8_t *pixels, std::uint32_t width,
     std::uint32_t height, std::uint32_t stride) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (impl_) ++impl_->memory_epoch;
     Impl &impl = *impl_;
     if (!impl.ready || pixels == nullptr || width == 0u || height == 0u || stride < width) return;
@@ -6474,6 +6588,7 @@ void VulkanRenderer::upload_frame(std::uint32_t display_address, const std::uint
         impl.transition(impl.command_buffer, target->depth, VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, impl.depth_aspect());
         target->initialized = true;
+        target->front_used = true;
     }
     VkImageBlit blit{};
     blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
@@ -6568,10 +6683,66 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     // frame spends most of its time in here.
     if (impl.cycle_active && (++impl.draws_since_poll & 15u) == 0u)
         impl.poll_presents(std::chrono::steady_clock::now(), false, false);
+    if (call.vertices.empty() && call.raw_vertices == nullptr) return;
+    Impl::DrawResolved resolved;
+    if (!impl.resolve_draw(call, memory, resolved)) return;
+    if (resolved.deferred) {
+        resolved.memory = nullptr;   // the worker reads no guest memory
+        impl.worker_enqueue(call, resolved);
+        return;
+    }
+    if (Impl::render_thread_allowed()) {   // a draw the worker cannot take: what it drew before is recorded first
+        if (resolved.framebuffer.target != nullptr) ++impl.worker_stats.inline_target;
+        else ++impl.worker_stats.inline_other;
+    }
+    impl.drain_worker();
+    impl.submit_back(call, resolved);
+}
+
+// The game thread's half of a draw: everything that reads guest memory. See DrawResolved.
+bool VulkanRenderer::Impl::resolve_draw(const DrawCall &call, const GuestMemory &memory, DrawResolved &out) {
+    out.memory = &memory;
+    // A texture in a framebuffer the renderer drew is read from that render
+    // target: the pixels never reach guest memory, which holds whatever was
+    // there before. ALJIBAXC_NO_FB_TEXTURES decodes guest memory as before.
+    static const bool no_fb_textures = std::getenv("ALJIBAXC_NO_FB_TEXTURES") != nullptr;
+    const bool textured = call.texture.enabled && !call.clear_mode;
+    if (textured && !no_fb_textures) out.framebuffer = find_framebuffer_texture(memory, call.texture);
+    if (textured && out.framebuffer.target == nullptr) {
+        out.texture = texture_descriptor(memory, call, out.texture_opaque, &out.edges);
+        out.texture_resolved = true;
+    }
+    // The target's guest-side bookkeeping: its layout and, once per frame, a
+    // snapshot of the guest words under it (find_framebuffer_texture compares
+    // them with guest memory later). The target's Vulkan objects are the back
+    // half's; target_for() only makes them.
+    std::string error;
+    Target *drawn = target_for(call.target.color_address, error);
+    if (drawn == nullptr) return false;
+    const bool layout_changed = drawn->stride != call.target.color_stride || drawn->format != call.target.color_format;
+    drawn->stride = call.target.color_stride;
+    drawn->format = call.target.color_format;
+    out.first_in_frame = drawn->last_drawn_frame != frames;
+    if (layout_changed || drawn->guest_words.empty() || out.first_in_frame)
+        snapshot_guest_words(memory, call.target.color_address, *drawn);
+    drawn->last_drawn_frame = frames;
+    drawn->front_used = true;
+    out.target = drawn;
+    // The render worker takes the draw when nothing about it needs the game thread's company: no render
+    // target sampled (framebuffer_descriptor records into the frame's commands), no raw vertices, no
+    // frame replay, no traces (render_thread_allowed), and eviction that waits for the frame (async uploads).
+    out.deferred = out.framebuffer.target == nullptr && render_thread_allowed() && call.raw_vertices == nullptr &&
+        !interpolating && !cycle_active && !check_gpu_decode && !pack && async_uploads();
+    if (out.deferred) drawn->draw_serial = ++target_draw_counter;   // submit_back() leaves it alone then
+    return true;
+}
+
+// The other half of a draw: converts it, merges it into the open group and records it.
+void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved &resolved) {
+    Impl &impl = *this;
     // GPU vertex decode: the draw carries the guest's vertex bytes instead of
     // decoded vertices (GeState::set_raw_vertices).
     const bool raw = call.raw_vertices != nullptr;
-    if (call.vertices.empty() && !raw) return;
 
     // Everything becomes a triangle list; sprites expand to two triangles.
     impl.scratch.clear();
@@ -6946,7 +7117,6 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     // object block. Each is written into the vertex buffer only when it
     // changed, and the vertices follow whatever was written.
     const bool fogged = call.fog.enabled && !no_fog && !call.through && !call.clear_mode;
-    const auto view_world = multiply(call.view, call.world);
     if ((lit || fogged) && impl.environment_version != call.environment_version) {
         const LightingState &state = call.lighting;
         EnvironmentBlock environment{};
@@ -7051,10 +7221,7 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     // A texture in a framebuffer the renderer drew is read from that render
     // target: the pixels never reach guest memory, which holds whatever was
     // there before. ALJIBAXC_NO_FB_TEXTURES decodes guest memory as before.
-    static const bool no_fb_textures = std::getenv("ALJIBAXC_NO_FB_TEXTURES") != nullptr;
-    const Impl::FramebufferTexture framebuffer_source = call.texture.enabled && !call.clear_mode && !no_fb_textures
-        ? impl.find_framebuffer_texture(memory, call.texture)
-        : Impl::FramebufferTexture{};
+    const Impl::FramebufferTexture &framebuffer_source = resolved.framebuffer;   // found by resolve_draw
     {   // ALJIBAXC_TRACE_FB_TEXTURES: what a draw sampling the PlayStation page at 040CC000 finds in guest memory
         static const bool trace_page = std::getenv("ALJIBAXC_TRACE_FB_TEXTURES") != nullptr;
         static std::uint32_t page_lines = 0u, page_last_frame = 0u;
@@ -7069,7 +7236,7 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
                       << "; guest words (two pixels) at x=128, rows 4 28 60 100 140 180 220 236:" << std::hex;
             for (const std::uint32_t row : {4u, 28u, 60u, 100u, 140u, 180u, 220u, 236u}) {
                 const std::uint32_t at = 0x040CC000u + (row * 256u + 128u) * 2u;
-                std::cout << " " << (memory.contains(at, 4u) ? memory.load32(at) : 0u);
+                std::cout << " " << (resolved.memory->contains(at, 4u) ? resolved.memory->load32(at) : 0u);
             }
             std::cout << std::dec << "\n";
         }
@@ -7105,6 +7272,62 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
 
     static const bool no_merge_env = std::getenv("ALJIBAXC_NO_DRAW_MERGE") != nullptr;
     const bool merge = !no_merge_env && !perf::alternate_off(perf::NewPath::Merge);
+    // AljibaXC (B2): the state cache (Impl::StateCache). A draw may use it when nothing but the state decides
+    // its pipeline, push constants and viewport: transformed triangles, no render target sampled, no replay,
+    // no traces, and no per-draw texture-edge clamp (which reads the draw's texture coordinates).
+    static const bool no_state_cache = std::getenv("ALJIBAXC_NO_STATE_CACHE") != nullptr;
+    static const bool check_state_cache = std::getenv("ALJIBAXC_CHECK_STATE_CACHE") != nullptr;
+    static const bool trace_fb_cache = std::getenv("ALJIBAXC_TRACE_FB_TEXTURES") != nullptr;
+    static const bool no_edge_clamp_cache = std::getenv("ALJIBAXC_NO_EDGE_CLAMP") != nullptr;
+    const bool textured = call.texture.enabled && !call.clear_mode;
+    const bool edge_dependent = textured && !no_edge_clamp_cache && [&] {
+        const bool clamp_u = call.texture.wrap_s != 0u, clamp_v = call.texture.wrap_t != 0u;
+        const bool edge_u = !clamp_u && ((resolved.edges & 3u) == 1u || (resolved.edges & 3u) == 2u);
+        const bool edge_v = !clamp_v && ((resolved.edges & 12u) == 4u || (resolved.edges & 12u) == 8u);
+        return edge_u || edge_v;
+    }();
+    const bool cacheable = !no_state_cache && merge && direct && !raw && !call.through && call.state_serial != 0u &&
+        !impl.interpolating && !impl.check_gpu_decode && resolved.framebuffer.target == nullptr &&
+        (!textured || resolved.texture_resolved) && !edge_dependent && !trace_fb_cache;
+    Impl::StateCache &sc = impl.state_cache;
+    bool hit = false;
+    bool filled = false;   // sc was made by this draw
+    if (cacheable) {
+        const settings::Settings &config = settings::current();
+        const std::uint32_t cache_flags = (config.sharp_all ? 1u : 0u) | (config.sharp_3d ? 2u : 0u) |
+            (config.ui_textures != settings::UiTextures::Off ? 4u : 0u) | (impl.ui_scale() >= 2u ? 8u : 0u) |
+            (premultiplied_textures() ? 16u : 0u) | (impl.coarse_effects ? 32u : 0u) | (impl.opaque_draws ? 64u : 0u);
+        const VkDescriptorSet want_texture = textured ? resolved.texture : impl.white_texture.descriptor;
+        const bool want_opaque = textured ? resolved.texture_opaque : impl.white_texture.opaque;
+        const std::uint8_t want_edges = textured ? resolved.edges : 0u;
+        hit = sc.valid && sc.serial == call.state_serial && sc.texture == want_texture && sc.texture_opaque == want_opaque &&
+            sc.edges == want_edges && sc.width == impl.target_extent.width && sc.height == impl.target_extent.height &&
+            sc.flags == cache_flags && sc.sprites == (call.primitive == PrimitiveType::Sprites) &&
+            sc.vertex_color == call.has_vertex_color;
+        if (hit) ++impl.state_cache_stats.hits; else ++impl.state_cache_stats.misses;
+        if (!hit) {   // the inputs the draw will fill it with
+            sc = Impl::StateCache{};
+            sc.serial = call.state_serial;
+            sc.texture = want_texture;
+            sc.texture_opaque = want_opaque;
+            sc.edges = want_edges;
+            sc.width = impl.target_extent.width;
+            sc.height = impl.target_extent.height;
+            sc.flags = cache_flags;
+            sc.sprites = call.primitive == PrimitiveType::Sprites;
+            sc.vertex_color = call.has_vertex_color;
+        }
+    } else {
+        ++impl.state_cache_stats.ineligible;
+    }
+    const bool use_cache = hit && !check_state_cache;
+    const auto cache_mismatch = [&](const char *what) {
+        ++impl.state_cache_stats.failures;
+        static std::uint32_t reported = 0u;
+        if (reported++ < 20u)
+            std::cout << "[state-cache-check] draw " << impl.draws << " serial " << call.state_serial << ": " << what
+                      << " differs from the cached value\n";
+    };
     // A skinned draw recorded for drawing again keeps a copy of its vertices,
     // to blend them with the next frame's; ge_state.cpp skins exactly the
     // transformed vertices whose type has weights.
@@ -7175,6 +7398,18 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     const auto drawn_vertices = static_cast<std::uint32_t>(direct ? vertex_total : impl.scratch.size());
 
     PipelineKey key{};
+    PushConstants push{};
+    bool texture_opaque = impl.white_texture.opaque;
+    VkDescriptorSet texture_descriptor = impl.white_texture.descriptor;
+    const bool color_test_discards = call.color_test.enabled && call.color_test.function != 1u && !call.clear_mode;
+    static const bool no_alpha_variants = std::getenv("ALJIBAXC_NO_ALPHA_VARIANTS") != nullptr;
+    static const bool no_trivial_alpha = std::getenv("ALJIBAXC_NO_TRIVIAL_ALPHA_VARIANTS") != nullptr;
+    if (use_cache) {   // B2: the pipeline key, push constants and texture of the draw before (same state)
+        key = sc.key;
+        push = sc.push;
+        texture_opaque = sc.texture_opaque;
+        texture_descriptor = sc.texture;
+    } else {   // (not indented: the block is the code as it was)
     if (call.clear_mode) {
         // sceGuClear draws a screen-sized sprite with CLEARMODE on: blending,
         // the depth test and the texture are bypassed and bits 8..10 say which
@@ -7233,15 +7468,12 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     // Comparisons that always pass for normalized alpha use the shader with
     // no discard, preserving early depth tests. The narrow rollback restores
     // the old enabled/nonzero predicate; NO_ALPHA_VARIANTS tests every draw.
-    static const bool no_alpha_variants = std::getenv("ALJIBAXC_NO_ALPHA_VARIANTS") != nullptr;
-    static const bool no_trivial_alpha = std::getenv("ALJIBAXC_NO_TRIVIAL_ALPHA_VARIANTS") != nullptr;
     key.alpha_test = no_alpha_variants || perf::alternate_off(perf::NewPath::Alpha) ||
         (!call.clear_mode &&
             (no_trivial_alpha ? call.alpha_test.enabled && call.alpha_test.function != 0u
                               : requires_alpha_test(call.alpha_test.enabled, call.alpha_test.function,
                                     call.alpha_test.reference, call.alpha_test.mask)));
     // AljibaXC: the colour test discards in the same shader path as the alpha test.
-    const bool color_test_discards = call.color_test.enabled && call.color_test.function != 1u && !call.clear_mode;
     if (color_test_discards) key.alpha_test = true;
     key.raw = raw;
     // Escape hatch for bisecting "nothing is visible" reports.
@@ -7249,7 +7481,7 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     static const bool no_depth = std::getenv("ALJIBAXC_NO_DEPTH") != nullptr;
     if (no_cull) key.cull = false;
     if (no_depth && !call.clear_mode) key.depth_test = false;
-    PushConstants push{};
+    const auto view_world = multiply(call.view, call.world);
     push.transform = multiply(call.projection, view_world);
     // AljibaXC: identity for through draws, as ge.vert expects: its translation is
     // added to their pixel positions (2D sprite motion in interpolation replays).
@@ -7281,8 +7513,6 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     static const bool trace_fb = std::getenv("ALJIBAXC_TRACE_FB_TEXTURES") != nullptr;
     if (trace_fb && call.texture.enabled && !call.clear_mode) impl.trace_framebuffer_texture(call);
 
-    bool texture_opaque = impl.white_texture.opaque;
-    VkDescriptorSet texture_descriptor = impl.white_texture.descriptor;
     if (call.texture.enabled && !call.clear_mode) {
         const Impl::FramebufferTexture &source = framebuffer_source;
         // AljibaXC: the pixels of the source target this draw samples (texture
@@ -7334,7 +7564,13 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
                 push.texture_params[0] = 2.0f;
         } else {
             std::uint8_t edges = 0u;
-            texture_descriptor = impl.texture_descriptor(memory, call, texture_opaque, &edges);
+            if (resolved.texture_resolved) {   // looked up by resolve_draw
+                texture_descriptor = resolved.texture;
+                texture_opaque = resolved.texture_opaque;
+                edges = resolved.edges;
+            } else {   // slow path: a render target was sampled but could not be used
+                texture_descriptor = impl.texture_descriptor(*resolved.memory, call, texture_opaque, &edges);
+            }
             // AljibaXC: transformed draws clamp at the texture's edge where the GE's
             // TEXWRAP says so (the sampler always repeats; through quads clamp in
             // clamp_through_quad). And where a repeating texture is drawn once, its
@@ -7371,6 +7607,19 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
         }
     }
 
+    }   // B2: not the cached values
+    if (cacheable && !hit) {
+        sc.key = key;
+        sc.push = push;
+        sc.texture = texture_descriptor;
+        sc.texture_opaque = texture_opaque;
+        sc.valid = true;
+        filled = true;
+    } else if (cacheable && hit && check_state_cache) {
+        if (!(key == sc.key)) cache_mismatch("the pipeline key");
+        if (std::memcmp(&push, &sc.push, sizeof(push)) != 0) cache_mismatch("the push constants");
+        if (texture_descriptor != sc.texture || texture_opaque != sc.texture_opaque) cache_mismatch("the texture");
+    }
     const bool vertex_opaque = opaque_vertex_alpha(lit, vertices_opaque, call.has_vertex_color,
         call.lighting.material_update, call.lighting.ambient_alpha, call.material_color);
     if (track_opaque && !call.clear_mode && !perf::alternate_off(perf::NewPath::Opaque) &&
@@ -7385,8 +7634,16 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     key.coarse = impl.coarse_effects && !perf::alternate_off(perf::NewPath::Coarse) &&
         coarse_effect_draw(call.through, call.clear_mode, key.blend, key.depth_write, call.texture.enabled,
             framebuffer_source.target != nullptr, impl.target_extent.height);
-    VkPipeline pipeline = impl.pipeline_for(key);
+    const std::size_t variant = vertices_opaque ? 1u : 0u;   // B2: the key differs only by this
+    const bool entry_ok = cacheable && (hit || filled);
+    VkPipeline pipeline = use_cache && sc.have_pipeline[variant] ? sc.pipeline[variant] : impl.pipeline_for(key);
     if (pipeline == VK_NULL_HANDLE) return;
+    if (entry_ok) {
+        if (hit && check_state_cache && sc.have_pipeline[variant] && sc.pipeline[variant] != pipeline)
+            cache_mismatch("the pipeline");
+        sc.pipeline[variant] = pipeline;
+        sc.have_pipeline[variant] = true;
+    }
 
     const std::uint32_t depth_address = GuestMemory::canonical(call.target.depth_address);   // AljibaXC: shared depth buffers
     if (!impl.pass_active || impl.current_target != call.target.color_address || impl.current_depth != depth_address) {
@@ -7410,20 +7667,14 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
                 if ((call.clear_flags & 4u) != 0u) overwritten |= 2u;
             }
         }
-        impl.begin_pass(call.target.color_address, overwritten, depth_address);
+        impl.begin_pass(call.target.color_address, overwritten, depth_address, resolved.target);
         if (!impl.pass_active) return;
     }
     {
-        Impl::Target &drawn = impl.targets.at(call.target.color_address);
-        const bool layout_changed =
-            drawn.stride != call.target.color_stride || drawn.format != call.target.color_format;
-        drawn.stride = call.target.color_stride;
-        drawn.format = call.target.color_format;
-        if (layout_changed || drawn.guest_words.empty() || drawn.last_drawn_frame != impl.frames)
-            impl.snapshot_guest_words(memory, call.target.color_address, drawn);
-        if (drawn.last_drawn_frame != impl.frames) drawn.frame_drawn = {0.0f, 0.0f, 0.0f, 0.0f};
-        drawn.last_drawn_frame = impl.frames;
-        drawn.draw_serial = ++impl.target_draw_counter;
+        Impl::Target &drawn = *resolved.target;
+        // Layout, guest-word snapshot and last_drawn_frame: resolve_draw (game thread).
+        if (resolved.first_in_frame) drawn.frame_drawn = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (!resolved.deferred) drawn.draw_serial = ++impl.target_draw_counter;   // deferred: resolve_draw did
         impl.self_sample_run = framebuffer_source.target == &drawn ? call.target.color_address : 0u;
         // AljibaXC: where this draw can write, for framebuffer_descriptor: a 2D
         // draw's vertices within the scissor; anything else the scissor.
@@ -7456,9 +7707,17 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     // A target holds the game's 480x272 screen whatever its size, so a PSP
     // pixel is scale_x by scale_y of its pixels: equal at a multiple of
     // 480x272, different under Fill.
+    VkViewport vk_viewport{};
+    VkRect2D vk_scissor{};
+    std::array<float, 4> blend_constants{};
+    if (use_cache && sc.have_geometry) {   // B2
+        vk_viewport = sc.viewport;
+        vk_scissor = sc.scissor;
+        blend_constants = sc.blend;
+    } else {
     const float scale_x = static_cast<float>(impl.target_extent.width) / static_cast<float>(kPspWidth);
     const float scale_y = static_cast<float>(impl.target_extent.height) / static_cast<float>(kPspHeight);
-    VkViewport vk_viewport{0.0f, 0.0f, static_cast<float>(impl.target_extent.width),
+    vk_viewport = VkViewport{0.0f, 0.0f, static_cast<float>(impl.target_extent.width),
         static_cast<float>(impl.target_extent.height), 0.0f, 1.0f};
     if (!call.through && call.viewport.x_scale != 0.0f && call.viewport.y_scale != 0.0f) {
         const ViewportState &vp = call.viewport;
@@ -7482,7 +7741,7 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     // when both do, because the destination is then its complement.
     const std::uint32_t constant_color =
         key.source_factor == kFactorFixed ? call.blend.fixed_source : call.blend.fixed_destination;
-    const std::array<float, 4> blend_constants{static_cast<float>(constant_color & 0xFFu) / 255.0f,
+    blend_constants = {static_cast<float>(constant_color & 0xFFu) / 255.0f,
         static_cast<float>((constant_color >> 8u) & 0xFFu) / 255.0f,
         static_cast<float>((constant_color >> 16u) & 0xFFu) / 255.0f, 1.0f};
 
@@ -7510,9 +7769,20 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     const std::int32_t top = to_pixels(edges[1], scale_y, impl.target_extent.height);
     const std::int32_t right = std::max(left, to_pixels(edges[2], scale_x, impl.target_extent.width));
     const std::int32_t bottom = std::max(top, to_pixels(edges[3], scale_y, impl.target_extent.height));
-    VkRect2D vk_scissor{};
+    vk_scissor = VkRect2D{};
     vk_scissor.offset = {left, top};
     vk_scissor.extent = {static_cast<std::uint32_t>(right - left), static_cast<std::uint32_t>(bottom - top)};
+    if (entry_ok && !sc.have_geometry) {
+        sc.viewport = vk_viewport;
+        sc.scissor = vk_scissor;
+        sc.blend = blend_constants;
+        sc.have_geometry = true;
+    } else if (entry_ok && check_state_cache && sc.have_geometry) {
+        if (std::memcmp(&vk_viewport, &sc.viewport, sizeof(VkViewport)) != 0) cache_mismatch("the viewport");
+        if (std::memcmp(&vk_scissor, &sc.scissor, sizeof(VkRect2D)) != 0) cache_mismatch("the scissor");
+        if (blend_constants != sc.blend) cache_mismatch("the blend constants");
+    }
+    }   // B2: not the cached values
     const std::array<std::uint32_t, 3> lighting_offsets{impl.environment_offset, impl.object_offset, impl.raw_offset};
     if (merge) {
         const Impl::DrawState state{
@@ -7614,7 +7884,187 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     perf::count_recorded_draws(1u);
 }
 
+// ---- the render worker (see Impl::RenderWorker) ----
+
+namespace {
+inline void cpu_relax() {
+#if defined(__aarch64__)
+    __asm__ __volatile__("yield" ::: "memory");
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+    _mm_pause();
+#elif defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#endif
+}
+} // namespace
+
+bool VulkanRenderer::Impl::render_thread_allowed() {
+    // Off unless ALJIBAXC_RENDER_THREAD=1, and off for every trace or check that reads the renderer's state
+    // from the game thread while draws are recorded.
+    static const bool allowed = [] {
+        const char *text = std::getenv("ALJIBAXC_RENDER_THREAD");
+        if (text == nullptr || text[0] != '1') return false;
+        for (const char *name : {"ALJIBAXC_TRACE_GE", "ALJIBAXC_TRACE_3D", "ALJIBAXC_TRACE_SPRITES",
+                 "ALJIBAXC_TRACE_CAMERA", "ALJIBAXC_FIND_CAMERA", "ALJIBAXC_TRACE_FB_TEXTURES",
+                 "ALJIBAXC_CHECK_DIRECT_VERTICES", "ALJIBAXC_CHECK_GPU_DECODE", "ALJIBAXC_TRACE_LIGHTING",
+                 "ALJIBAXC_NO_DRAW_MERGE"}) {
+            if (std::getenv(name) != nullptr) {
+                std::cout << "[render] render thread stays off: " << name << " is set\n" << std::flush;
+                return false;
+            }
+        }
+        std::cout << "[render] render thread on (ALJIBAXC_RENDER_THREAD=1)\n" << std::flush;
+        return true;
+    }();
+    return allowed;
+}
+
+void VulkanRenderer::Impl::worker_publish() {
+    RenderWorker &w = *worker;
+    if (w.head.load(std::memory_order_relaxed) == w.filled) return;
+    w.head.store(w.filled, std::memory_order_seq_cst);
+    // A sleeping worker is woken under its lock, so the wake cannot fall between its check and its wait.
+    if (w.sleeping.load(std::memory_order_seq_cst)) {
+        std::lock_guard<std::mutex> guard(w.lock);
+        w.wake.notify_one();
+    }
+}
+
+void VulkanRenderer::Impl::worker_enqueue(const DrawCall &call, const DrawResolved &resolved) {
+    if (!worker) {
+        worker = std::make_unique<RenderWorker>();
+        worker->thread = std::thread([this] { worker_main(); });
+    }
+    RenderWorker &w = *worker;
+    // The ring is full when the worker is a whole ring behind: hand over what there is, and wait.
+    while (w.filled - w.tail.load(std::memory_order_acquire) >= RenderWorker::kSlots) {
+        worker_publish();
+        ++worker_stats.full_waits;
+        std::this_thread::yield();
+    }
+    RenderWorker::Slot &slot = w.slots[w.filled & (RenderWorker::kSlots - 1u)];
+    slot.call = call;   // an owned copy; the vectors keep their capacity from the slot's last use
+    slot.resolved = resolved;
+    ++w.filled;
+    ++worker_stats.queued;
+    const std::uint64_t behind = w.filled - w.tail.load(std::memory_order_relaxed);
+    if (behind > worker_stats.high_water) worker_stats.high_water = behind;
+    if (w.filled - w.head.load(std::memory_order_relaxed) >= RenderWorker::kBatch) worker_publish();
+}
+
+#if defined(__linux__)
+namespace {
+// AljibaXC (docs/RENDER_PLAN.md section 11): the render worker's core. On a Galaxy A51 it was seen on a LITTLE core
+// (Cortex-A53, 1.7 GHz) while the game thread ran on a big one, and it fell ~1500 records behind. Here it is limited
+// to the cores of every cluster but the slowest (by cpuinfo_max_freq): cores 4-7 on the A51. Test aid while the worker
+// is opt-in; ALJIBAXC_RENDER_THREAD_ANYCORE=1 leaves the placement to the system. Named "AljibaXC-render".
+void place_render_worker() {
+    pthread_setname_np(pthread_self(), "AljibaXC-render");
+    if (std::getenv("ALJIBAXC_RENDER_THREAD_ANYCORE") != nullptr) { std::fputs("[render-thread] core placement left to the system\n", stderr); return; }
+    std::vector<std::pair<int, long>> cores;   // core, highest clock (kHz)
+    for (int core = 0; core < CPU_SETSIZE && core < 64; ++core) {
+        char path[96];
+        std::snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", core);
+        std::FILE *f = std::fopen(path, "r");
+        if (f == nullptr) { if (core >= 8) break; continue; }
+        long khz = 0;
+        if (std::fscanf(f, "%ld", &khz) == 1 && khz > 0) cores.emplace_back(core, khz);
+        std::fclose(f);
+    }
+    if (cores.empty()) return;
+    long lowest = cores.front().second;
+    for (const auto &c : cores) lowest = std::min(lowest, c.second);
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int chosen = 0;
+    for (const auto &c : cores) if (c.second > lowest) { CPU_SET(c.first, &set); ++chosen; }
+    if (chosen == 0) { std::fputs("[render-thread] one kind of core: placement left to the system\n", stderr); return; }
+    const int result = sched_setaffinity(0, sizeof set, &set);
+    std::fprintf(stderr, "[render-thread] limited to the %d faster cores (above %ld kHz): %s\n", chosen, lowest, result == 0 ? "ok" : "failed");
+}
+}  // namespace
+#endif
+
+void VulkanRenderer::Impl::worker_main() {
+#if defined(__linux__)
+    place_render_worker();
+#endif
+    RenderWorker &w = *worker;
+    static const std::uint32_t spin = [] {
+        const char *text = std::getenv("ALJIBAXC_RENDER_SPIN");
+        return text != nullptr ? static_cast<std::uint32_t>(std::strtoul(text, nullptr, 10)) : 8000u;
+    }();
+    std::uint64_t done = 0;
+    for (;;) {
+        std::uint64_t head = w.head.load(std::memory_order_acquire);
+        if (head == done) {
+            // Spin a little first: the game thread hands over a batch every ~100 us while it draws, and a
+            // sleep and wake costs more than that.
+            for (std::uint32_t i = 0; i < spin && head == done; ++i) {
+                cpu_relax();
+                head = w.head.load(std::memory_order_acquire);
+            }
+            if (head == done) {
+                std::unique_lock<std::mutex> guard(w.lock);
+                w.sleeping.store(true, std::memory_order_seq_cst);
+                w.wake.wait(guard, [&] {
+                    return w.stop.load(std::memory_order_seq_cst) ||
+                        w.head.load(std::memory_order_seq_cst) != done;
+                });
+                w.sleeping.store(false, std::memory_order_seq_cst);
+                head = w.head.load(std::memory_order_acquire);
+                if (head == done) {
+                    if (w.stop.load(std::memory_order_seq_cst)) return;
+                    continue;
+                }
+            }
+        }
+        while (done != head) {
+            RenderWorker::Slot &slot = w.slots[done & (RenderWorker::kSlots - 1u)];
+            submit_back(slot.call, slot.resolved);
+            ++done;
+            w.tail.store(done, std::memory_order_release);
+        }
+    }
+}
+
+void VulkanRenderer::Impl::drain_worker() {
+    if (!worker) return;
+    RenderWorker &w = *worker;
+    if (w.tail.load(std::memory_order_acquire) == w.filled) return;
+    const auto start = std::chrono::steady_clock::now();
+    worker_publish();
+    std::uint32_t spins = 0;
+    while (w.tail.load(std::memory_order_acquire) != w.filled) {
+        if (++spins < 256u) cpu_relax();
+        else std::this_thread::yield();
+    }
+    ++worker_stats.drains;
+    worker_stats.drain_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+void VulkanRenderer::Impl::stop_worker() {
+    if (!worker) return;
+    drain_worker();
+    {
+        std::lock_guard<std::mutex> guard(worker->lock);
+        worker->stop.store(true, std::memory_order_seq_cst);
+        worker->wake.notify_one();
+    }
+    if (worker->thread.joinable()) worker->thread.join();
+    worker.reset();
+}
+
+VulkanRenderer::StateCacheStats VulkanRenderer::state_cache_stats() const noexcept {
+    return impl_ ? impl_->state_cache_stats : StateCacheStats{};
+}
+
+VulkanRenderer::WorkerStats VulkanRenderer::worker_stats() const noexcept {
+    return impl_ ? impl_->worker_stats : WorkerStats{};
+}
+
 void VulkanRenderer::write_back_frame(GuestMemory &memory) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (impl_) ++impl_->memory_epoch;
     Impl &impl = *impl_;
     if (!impl.ready) return;
@@ -7635,6 +8085,7 @@ void VulkanRenderer::write_back_frame(GuestMemory &memory) {
 
 void VulkanRenderer::read_back_framebuffer(std::uint32_t source, GuestMemory &memory, std::uint32_t stride,
     std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (impl_) ++impl_->memory_epoch;
     Impl &impl = *impl_;
     static const bool disabled = std::getenv("ALJIBAXC_NO_FB_TEXTURES") != nullptr;
@@ -7696,6 +8147,7 @@ void VulkanRenderer::read_back_framebuffer(std::uint32_t source, GuestMemory &me
 }
 
 void VulkanRenderer::write_back_drawn_targets(GuestMemory &memory, std::uint32_t displayed) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (impl_) ++impl_->memory_epoch;
     Impl &impl = *impl_;
     static const bool disabled = std::getenv("ALJIBAXC_NO_FB_TEXTURES") != nullptr;
@@ -7729,6 +8181,7 @@ void VulkanRenderer::write_back_drawn_targets(GuestMemory &memory, std::uint32_t
 }
 
 void VulkanRenderer::read_back_target(std::uint32_t found, GuestMemory &memory, std::array<int, 4> rect) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     Impl &impl = *impl_;
     if (!impl.ready) return;
     if (!impl.recording) begin_frame();
@@ -9064,6 +9517,7 @@ void VulkanRenderer::Impl::destroy_interpolation_targets() {
 
 bool VulkanRenderer::present(
     std::uint32_t display_address, std::optional<std::chrono::steady_clock::time_point> moment) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     Impl &impl = *impl_;
     if (!impl.ready) return false;
     if (!impl.recording) begin_frame();
@@ -9244,18 +9698,33 @@ bool VulkanRenderer::present(
         const perf::SplitScope split(perf::Split::Present);
         impl.submit_and_present(source, true);
     }
+    impl.last_game_present = now;
     ++impl.frames;
     if (impl.frame_rate != settings::FrameRate::Fps30) impl.report_interpolation();
     impl.follow_window();
     return true;
 }
 
+bool VulkanRenderer::repeat_present_needed() const {
+    if (!impl_ || !impl_->ready) return true;
+    const Impl &impl = *impl_;
+    if (impl.overlay_visible || impl.ui_draw_data != nullptr || impl.swapchain_dirty || impl.swapchain_check ||
+        impl.fast_forward)
+        return true;
+#if defined(__ANDROID__)
+    if (Impl::surface_lost || Impl::surface_returned) return true;
+#endif
+    return std::chrono::steady_clock::now() - impl.last_game_present > std::chrono::milliseconds(250);
+}
+
 void VulkanRenderer::present_due() {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_ || !impl_->ready || !impl_->cycle_active) return;
     impl_->poll_presents(std::chrono::steady_clock::now(), true, false);
 }
 
 void VulkanRenderer::present_until(std::chrono::steady_clock::time_point wake) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_ || !impl_->ready) return;
     Impl &impl = *impl_;
     using Clock = std::chrono::steady_clock;
@@ -9276,6 +9745,7 @@ void VulkanRenderer::present_until(std::chrono::steady_clock::time_point wake) {
 }
 
 void VulkanRenderer::set_fast_forward(bool on) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_ || impl_->fast_forward == on) return;
     impl_->fast_forward = on;
     // The first flip of a fast stretch is shown.
@@ -9285,6 +9755,7 @@ void VulkanRenderer::set_fast_forward(bool on) {
 }
 
 void VulkanRenderer::pause_interpolation() {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_) return;
     // The game stands still: the presents it had scheduled are dropped and
     // the frames' moments start over when it resumes.
@@ -9294,6 +9765,7 @@ void VulkanRenderer::pause_interpolation() {
 }
 
 void VulkanRenderer::set_frame_rate(settings::FrameRate rate) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_) return;
     Impl &impl = *impl_;
     if (impl.frame_rate == rate) return;
@@ -9306,6 +9778,7 @@ void VulkanRenderer::set_frame_rate(settings::FrameRate rate) {
 }
 
 void VulkanRenderer::set_frame_rate_auto(bool automatic) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_) return;
     impl_->governor.set_automatic(automatic);
     if (impl_->frame_rate != settings::FrameRate::Fps30)
@@ -9326,6 +9799,7 @@ bool VulkanRenderer::skinning_replay() const noexcept {
 }
 
 bool VulkanRenderer::capture_frame(const std::filesystem::path &path) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     std::vector<std::uint8_t> pixels;
     std::uint32_t width = 0u;
     std::uint32_t height = 0u;
@@ -9358,6 +9832,7 @@ bool VulkanRenderer::capture_frame(const std::filesystem::path &path) {
 }
 
 bool VulkanRenderer::read_frame(std::vector<std::uint8_t> &pixels, std::uint32_t &width, std::uint32_t &height) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_) return false;
     Impl &impl = *impl_;
     if (!impl.ready) return false;
@@ -9432,6 +9907,7 @@ bool VulkanRenderer::read_frame(std::vector<std::uint8_t> &pixels, std::uint32_t
 // buffer, read back on a later call (three in flight) so nothing waits for the
 // GPU: the last seconds of the game can be kept for F12 reports at little cost.
 bool VulkanRenderer::capture_small(std::vector<std::uint32_t> &out) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     if (!impl_ || !impl_->ready) return false;
     Impl &impl = *impl_;
     if (impl.small_failed) return false;
@@ -9518,8 +9994,7 @@ bool VulkanRenderer::capture_small(std::vector<std::uint32_t> &out) {
 }
 
 void VulkanRenderer::shutdown() {
-    if (impl_) {
-    }
+    if (impl_) impl_->stop_worker();   // render worker: its draws are recorded, the thread ends
     if (!impl_ || impl_->device == VK_NULL_HANDLE) {
         if (impl_ && impl_->window != nullptr) {
             SDL_DestroyWindow(impl_->window);

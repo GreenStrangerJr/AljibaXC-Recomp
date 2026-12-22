@@ -13,6 +13,10 @@ public:
     void abandon();                 // keep the writes
     bool active() const { return active_; }
     static std::uint8_t *host_ram(psprecomp::Runtime &rt, std::uint32_t guest_base);
+    // Totals since start: snapshots, pages saved by a write fault, pages saved up front (learned from
+    // earlier snapshots; of them presaved_changed really changed), and time in begin()/restore().
+    struct Stats { std::uint64_t draws = 0, faulted = 0, presaved = 0, presaved_changed = 0; double begin_ms = 0, restore_ms = 0; };
+    static const Stats &stats();
     // Diagnostics: log the 32-bit values changed since begin() (guest address,
     // old and new value, also as floats), at most max_lines lines. Call before restore().
     void log_changes(unsigned max_lines, const char *tag = "dirty") const;

@@ -15,6 +15,7 @@
 #include "Core/ELF/PrxDecrypter.h"   // recomp/third_party/ppsspp (GPL; CREDITS.md)
 #include "crash.hpp"
 #include "fps60.hpp"
+#include "cow_snapshot.hpp"
 #include "native_menu.hpp"
 #include "input_replay.hpp"
 #include "debug_warp.hpp"
@@ -26,6 +27,7 @@
 #include "gpu_raster.hpp"
 #ifdef ALJIBAXC_YAKUMO_RENDERER
 #include "yakumo_video.hpp"
+#include "core/gpu/ge_state.hpp"   // geometry_reuse_next_frame (ALJIBAXC_GE_REUSE_STATS)
 #include "menu.hpp"
 #include "saves.hpp"
 #include "platform/utf8_path.hpp"
@@ -96,6 +98,33 @@ static void setenv_portable(const char *name, const char *value) {
 
 using namespace psprecomp;
 namespace aljibaxc { std::uint64_t ge_prim_count(); }
+
+#if defined(__ANDROID__) && defined(ALJIBAXC_PGO_GENERATE)
+// AljibaXC (docs/OPTIMIZATION_PLAN.md, L2.3): the instrumented build for profile-guided optimisation
+// (CMake -DALJIBAXC_ANDROID_PGO=GENERATE). The counts go to aljibaxc-pgo-%m.profraw in the app's folder
+// (reachable with adb, as the log); %m merges every run and every restart into the same file. Android may
+// kill the app without running exit handlers, so a thread writes the counts every 20 s (and resets them, so
+// no count is added twice); restarts and a normal end write too.
+#include <mutex>
+extern "C" {
+int __llvm_profile_write_file(void);
+void __llvm_profile_set_filename(const char *);
+void __llvm_profile_reset_counters(void);
+}
+namespace {
+std::mutex g_pgo_mutex;
+void pgo_flush() {
+    std::lock_guard<std::mutex> lock(g_pgo_mutex);
+    if (__llvm_profile_write_file() == 0) __llvm_profile_reset_counters();
+}
+void pgo_start() {
+    static const std::string name = (aljibaxc::app_dir() / "aljibaxc-pgo-%m.profraw").string();
+    __llvm_profile_set_filename(name.c_str());
+    std::thread([] { for (;;) { std::this_thread::sleep_for(std::chrono::seconds(20)); pgo_flush(); } }).detach();
+    std::fprintf(stderr, "[pgo] instrumented build (slow on purpose): counts to %s every 20 s\n", name.c_str());
+}
+}  // namespace
+#endif
 
 namespace {
 constexpr std::uint32_t kLoadBase = kDefaultPspUserLoadBase;
@@ -197,6 +226,7 @@ std::vector<std::string> relaunch_args(int argc, char **argv) {
         if (took_over && a == "--fast") continue;
         if (a == "--exec" || a == "--exec-args" || a == "--handover" || a == "--window-pos" || a == "--replay" ||
             a == "--replay-until") { ++i; continue; }
+        if (a == "--language" && aljibaxc::exit_request().new_language) { ++i; continue; }   // the menu's choice instead
         args.push_back(a);
     }
     args.push_back("--exec"); args.push_back(aljibaxc::exit_request().path);
@@ -282,6 +312,9 @@ int restart_self(const std::vector<std::string> &args) {
         std::ofstream out(aljibaxc::app_dir() / "aljibaxc_next_args.txt", std::ios::trunc);
         for (std::size_t i = 1; i < args.size(); i++) out << args[i] << "\n";
     }
+#ifdef ALJIBAXC_PGO_GENERATE
+    pgo_flush();
+#endif
     aljibaxc::core::android::relaunch();
     std::fprintf(stderr, "[host] restart failed (the activity could not start again)\n");
     return 1;
@@ -613,7 +646,7 @@ static int run_host(int argc, char **argv) {
     int scale = 2;
     std::string exec_path;
     bool fps60 = false, fps30 = false;
-    bool ms_given = false;
+    bool ms_given = false, language_given = false;
     std::vector<std::uint8_t> exec_args;
     std::string handover_file; int window_x = 0, window_y = 0; bool have_window_pos = false;
     std::string shot_path; unsigned shot_frame = 0;
@@ -629,7 +662,7 @@ static int run_host(int argc, char **argv) {
         if (a == "--iso") cfg.iso_path = next();
         else if (a == "--ms") { cfg.ms_dir = next(); ms_given = true; }
         else if (a == "--frames") max_frames = unsigned(std::strtoul(next().c_str(), nullptr, 0));
-        else if (a == "--language") cfg.language = std::atoi(next().c_str());
+        else if (a == "--language") { cfg.language = std::atoi(next().c_str()); language_given = true; }
         else if (a == "--realtime") clock = Kernel::Clock::RealTime;
         else if (a == "--verbose") cfg.verbose = true;
         else if (a == "--dump-index") dump_index = true;
@@ -818,6 +851,9 @@ static int run_host(int argc, char **argv) {
 #endif
     }
     std::fprintf(stderr, "[host] disc image %s: %u sectors\n", cfg.iso_path.c_str(), iso().sectors());
+    // The language the games see (OPTIONS > LANGUAGE > TEXT); --language, for tests, goes first.
+    // The other releases have no such choice: English.
+    if (!language_given) cfg.language = current_release().five_languages ? settings().language : 1;
     // The program: BOOT.BIN (the given file, or PSP_GAME/SYSDIR/BOOT.BIN from the
     // disc image), or the executable a previous run started with sceKernelLoadExec.
     const bool is_boot = exec_path.empty() || is_eboot_path(exec_path);
@@ -1075,6 +1111,7 @@ static int run_host(int argc, char **argv) {
     if (gpu_video) {
         gpu_video->on_present = [&]() {
             ++presented;
+            aljibaxc::core::gpu::geometry_reuse_next_frame();   // [reuse] lines with ALJIBAXC_GE_REUSE_STATS=1, else nothing
             {   // The frame statistics (overlay, CSV, Android performance hints): one
                 // frame per present; the kernel's sleeps holding the game to real time are its pacing.
                 static std::uint64_t idle_prev = kernel().idle_us();
@@ -1100,7 +1137,7 @@ static int run_host(int argc, char **argv) {
             }
             static auto t0 = std::chrono::steady_clock::now();
             static unsigned frames = 0, logs = 0;
-            static double list0 = 0, pres0 = 0; static std::uint64_t idle0 = 0;
+            static double list0 = 0, pres0 = 0; static std::uint64_t idle0 = 0, flips0 = 0, skipped0 = 0;
             if (++frames >= 30) {
                 const auto now = std::chrono::steady_clock::now();
                 const double secs = std::chrono::duration<double>(now - t0).count();
@@ -1109,12 +1146,66 @@ static int run_host(int argc, char **argv) {
                     const double lms = (gpu_video->stats.list_ms - list0) / frames, pms = (gpu_video->stats.present_ms - pres0) / frames;
                     const double ims = double(kernel().idle_us() - idle0) / 1000.0 / frames;
                     const double gms = std::max(0.0, secs * 1000.0 / frames - lms - pms - ims);
-                    char line[220];
-                    std::snprintf(line, sizeof line, "%.1f fps | game %.1f | GE lists %.1f | present %.1f | idle %.1f ms/frame (Vulkan renderer)",
-                                  fps, gms, lms, pms, ims);
+                    // fps counts vblank presents (repeats of an unchanged picture included); "new" is the
+                    // game's own new frames a second (what the player sees move), "skipped" the repeat
+                    // presents not made (Android).
+                    const double new_per_s = double(gpu_video->stats.flips - flips0) / secs;
+                    const double skipped = double(gpu_video->stats.repeats_skipped - skipped0) / frames;
+                    // 60 fps extra draw's RAM snapshot (cow_snapshot.cpp): time in its begin()+restore() a frame,
+                    // pages that fault (a signal each) and pages saved up front, per extra draw. The faults' own
+                    // time is inside "game".
+                    static aljibaxc::CowSnapshot::Stats cow0;
+                    const aljibaxc::CowSnapshot::Stats &cs = aljibaxc::CowSnapshot::stats();
+                    const double cdraws = std::max<double>(1.0, double(cs.draws - cow0.draws));
+                    const double cms = (cs.begin_ms - cow0.begin_ms + cs.restore_ms - cow0.restore_ms) / frames;
+                    const double cfault = double(cs.faulted - cow0.faulted) / cdraws, cpre = double(cs.presaved - cow0.presaved) / cdraws;
+                    cow0 = cs;
+                    // What a GE worker thread would have to wait for (docs/RESEARCH.md, option 6), per second:
+                    // draws and list runs it would be fed; block transfers (a GPU readback each) and the shown
+                    // picture's copy into guest VRAM, with the time they take (ms of each second).
+                    static YakumoVideo::Stats gw0;
+                    const YakumoVideo::Stats &gw = gpu_video->stats;
+                    char drains[200];
+                    std::snprintf(drains, sizeof drains, " | per s: %.0f draws, %.0f lists, %.1f transfers (%.1f ms), %.1f picture copies (%.1f ms)",
+                                  double(gw.draws - gw0.draws) / secs, double(gw.lists - gw0.lists) / secs,
+                                  double(gw.transfers - gw0.transfers) / secs, (gw.readback_ms - gw0.readback_ms) / secs,
+                                  double(gw.writebacks - gw0.writebacks) / secs, (gw.writeback_ms - gw0.writeback_ms) / secs);
+                    gw0 = gw;
+                    // The render worker (ALJIBAXC_RENDER_THREAD=1), per second: draws handed to it, draws it could
+                    // not take (a render target sampled / other), game-thread waits for it (count, ms), full rings,
+                    // and the most draws it was behind by. Nothing is printed while it is off.
+                    static YakumoVideo::WorkerCounts rw0;
+                    const YakumoVideo::WorkerCounts rw = gpu_video->worker_counts();
+                    char worker[200] = "";
+                    if (rw.queued > 0.0 || rw.inline_target > 0.0 || rw.inline_other > 0.0)
+                        std::snprintf(worker, sizeof worker, " | worker per s: %.0f queued, %.0f+%.0f inline, %.1f drains (%.1f ms), %.1f full, behind max %.0f",
+                                      (rw.queued - rw0.queued) / secs, (rw.inline_target - rw0.inline_target) / secs,
+                                      (rw.inline_other - rw0.inline_other) / secs, (rw.drains - rw0.drains) / secs,
+                                      (rw.drain_ms - rw0.drain_ms) / secs, (rw.full_waits - rw0.full_waits) / secs, rw.high_water);
+                    rw0 = rw;
+                    // GeState's state refreshes per second (slice B1): how many of the draws had to copy any
+                    // of the DrawCall's state; the check-mode failures (ALJIBAXC_CHECK_GE_STATE=1) when any.
+                    static std::uint64_t sc0 = 0;
+                    const std::uint64_t sc = gpu_video->ge_state_copies();
+                    const std::uint64_t sf = gpu_video->ge_state_check_failures();
+                    // The renderer's state cache (slice B2) per second: draws that reused it / computed it / could not use it.
+                    static YakumoVideo::StateCacheCounts cc0;
+                    const YakumoVideo::StateCacheCounts cc = gpu_video->state_cache_counts();
+                    char states[200] = "";
+                    std::snprintf(states, sizeof states, " | %.0f state copies/s | state cache %.0f hit, %.0f miss, %.0f n/a per s%s",
+                                  double(sc - sc0) / secs, (cc.hits - cc0.hits) / secs, (cc.misses - cc0.misses) / secs,
+                                  (cc.ineligible - cc0.ineligible) / secs,
+                                  (sf != 0 || cc.failures != 0) ? " (CHECK FAILED)" : "");
+                    sc0 = sc;
+                    cc0 = cc;
+                    char line[800];
+                    std::snprintf(line, sizeof line, "%.1f fps | game %.1f | GE lists %.2f | present %.1f | idle %.1f | snapshot %.1f ms/frame | snapshot pages: %.0f faulted + %.0f saved up front per extra draw | new frames %.1f/s, %.0f%% of presents skipped%s%s%s%s (Vulkan renderer)",
+                                  fps, std::max(0.0, gms - cms), lms, pms, ims, cms, cfault, cpre, new_per_s, skipped * 100.0,
+                                  drains, worker, states, fps60_auto_shedding() ? " | 60 fps dropped to 30 (auto)" : "");
                     sdl.set_title(("AljibaXC - " + std::string(line)).c_str());
                     if (++logs % 4 == 0) std::fprintf(stderr, "[perf] frame %u: %s\n", presented, line);
                     t0 = now; frames = 0; list0 = gpu_video->stats.list_ms; pres0 = gpu_video->stats.present_ms; idle0 = kernel().idle_us();
+                    flips0 = gpu_video->stats.flips; skipped0 = gpu_video->stats.repeats_skipped;
                 }
             }
             static const char *shot_range = std::getenv("ALJIBAXC_SHOT_RANGE");     // tests: "start:end:dir"
@@ -1298,6 +1389,7 @@ static int run_host(int argc, char **argv) {
     if (!dump_audio.empty()) { wav = std::make_unique<WavDump>(dump_audio); audio_out = wav.get(); }
 #ifdef ALJIBAXC_SDL
     SdlAudio sdl_audio;
+    if (!record_path.empty()) sdl_audio.set_lead(4096);        // ~93 ms, as much as normal play keeps queued
     if (!audio_out && windowed && !no_audio && sdl_audio.init()) audio_out = &sdl_audio;
     // Scripted --press input wins when given (automated tests), else keyboard/gamepad.
     VideoBackend *video_out = &ge;
@@ -1671,6 +1763,7 @@ int main(int argc, char **argv) {
     // Diagnostics: aljibaxc_env.txt in the app's folder holds NAME=VALUE lines (the
     // environment variables the desktop programs take, e.g. ALJIBAXC_TRACE_AUDIO=1),
     // set before the game starts. Copied there with adb push or over USB.
+    std::string env_applied;   // logged below, once the log is open
     {
         std::ifstream env(aljibaxc::app_dir() / "aljibaxc_env.txt");
         for (std::string line; std::getline(env, line);) {
@@ -1678,6 +1771,8 @@ int main(int argc, char **argv) {
             const auto eq = line.find('=');
             if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
             setenv(line.substr(0, eq).c_str(), line.substr(eq + 1).c_str(), 1);
+            env_applied += ' ';
+            env_applied += line;
         }
     }
     const bool restarted = args.size() > 1;
@@ -1687,6 +1782,10 @@ int main(int argc, char **argv) {
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         if (dup2(fileno(stdout), STDERR_FILENO) >= 0) std::setvbuf(stderr, nullptr, _IONBF, 0);   // one file position for both
     }
+    if (!env_applied.empty()) std::fprintf(stderr, "[host] aljibaxc_env.txt:%s\n", env_applied.c_str());
+#ifdef ALJIBAXC_PGO_GENERATE
+    pgo_start();
+#endif
     // Back (a handheld's or phone's) does not leave the game.
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
@@ -1706,6 +1805,9 @@ int main(int argc, char **argv) {
     }
     pthread_attr_destroy(&attr);
     pthread_join(thread, nullptr);
+#ifdef ALJIBAXC_PGO_GENERATE
+    pgo_flush();
+#endif
     std::fflush(stdout);
     return launch.result;
 }

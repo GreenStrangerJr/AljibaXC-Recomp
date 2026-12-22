@@ -1176,3 +1176,255 @@ Not fixed. Replay of the recording matched at every change; findings so far:
   nodes over 50 degrees) now repeats the previous pose in the extra frame (g_late_pop).
   Pieces attached to the soldier (actors with it as parent) are delayed too, untested: none
   was on screen in either replay. The exact f101 was not reproduced.
+
+## 2026-12 Galaxy A51 (Mali-G72, Exynos 9611): where the time goes and what the sources allow
+
+Evidence: A51 captures of 2026-12-20/21 (frame-pointer call graph, 32.8k samples, Stage 0 heavy part, EU, 60 fps mode,
+gpu_res 2) plus sources read on 2026-12-21. Percentages are shares of the game thread unless stated.
+
+**Where the time goes (measured).**
+- The game thread is ~83% of all samples (~91% busy), the Mali driver's backend thread ~7%, everything else (audio, UI) a few
+  percent: about 1.2 of the 8 cores are used. The game thread runs on a big core at 2.31 GHz (not clock-limited).
+- GE list processing 40% (`draw_primitive` 27%: renderer `submit` 11% incl. its sink 14%, `drop_triangles_outside` 3.5%,
+  `decode_run` 3.4%, `decode_vertices` 2%, own 2.3%; `bone_mesh` 3.4%), fps60 host work ~22%, game code ~15%, present ~6%
+  (`write_back_frame` copy ~1 ms), allocation ~4%, `mprotect` ~3%, kernel ~8%.
+- Inside `submit` (self 6%): the per-vertex convert-and-write into the mapped vertex buffer (memory type 0, coherent,
+  write-combined) is only ~17% of that, ~1% of the thread. The uncached vertex memory is NOT a bottleneck (ruled out).
+  `texture_descriptor`/`texture_for`/`texture_key` ~1.4%, `triangle_indices` 0.8%.
+- fps60 list walkers (`list_draws`, `list_2d`, `list_prims`, `list_state`, `list_reads`) ~4.7% together: not the main cost.
+- Measured (not guessed): neither hygiene changes (reused buffers, merged snapshot runs) nor `gpu-raw` moved the heavy part
+  (still 36-45 new frames/s vs 60 needed). No item above ~5% remains: the work is spread thin.
+
+**Sources read, and what applies here.**
+- Samsung (developer.samsung.com/game/usage): FIFO + 3 swapchain images recommended, MAILBOX only for minimal latency;
+  avoid `vkWaitForFences` in the frame loop (use `vkGetFenceStatus`); LOAD_OP_DONT_CARE/CLEAR, STORE_OP_DONT_CARE;
+  positions in a separate buffer, 16-bit attributes, no attribute crossing 4-byte boundaries; avoid secondary command
+  buffers. No CPU, thermal or GOS content on those pages. Our renderer already merges draws into groups and polls fences;
+  it uses MAILBOX with 3 images on the A51 (FIFO is a setting: a one-run test).
+- Arm (blog posts only; the Mali Best Practices guide body could not be fetched): Bifrost's IDVS splits position and
+  non-position vertex shading; barrier advice in the 2026 post covers Valhall/CSF only, not Bifrost. GPU-side tuning is
+  not the wall here (`res1` test: no change).
+- PPSSPP source (DrawEngineCommon.cpp, DrawEngineVulkan.cpp, VertexDecoderArm64.cpp, VulkanRenderManager.cpp/.h):
+  draws are deferred (128 draws / 65536 vertices) and flushed on primitive-class, cull or state change; vertices are
+  decoded ONCE by an arm64 NEON JIT decoder straight into the Vulkan push buffer (we decode, cull, convert and copy in
+  three passes); culling is per draw by a 4-wide bounding-box test (skipped over 1024 vertices), not per triangle; there is
+  no vertex cache. Command recording is a list of small records handed to a separate render thread (which does
+  vkQueueSubmit/vkQueuePresent per the source summary, not read verbatim); GE processing and decoding stay on the emulator
+  thread. So PPSSPP does not parallelise the GE front end either.
+- Android ADPF (developer.android.com/games/optimize/adpf/performance-hint-api): Java `PerformanceHintManager` API 31,
+  NDK `APerformanceHint_*` API 33 (A51's last Android is 13: available); session per thread group, report actual duration
+  each cycle; Google advises against pinning threads (the OS picks cores). Our `android_performance.cpp` already implements
+  a session for the game thread but it is dormant: `report_frame_work` runs only with ALJIBAXC_PERFORMANCE_HINT=1 and its
+  target is 25 ms (a 30 fps value). Clocks are already at maximum on the A51, so little gain is expected there.
+- NDK PGO guide + AGDE PGO overview: instrumented build with `-fprofile-generate`, write the profile explicitly
+  (`__llvm_profile_set_filename`, `__llvm_profile_write_file`; atexit does not run on Android), `llvm-profdata merge`, then
+  `-fprofile-use=`; the same NDK for clang and llvm-profdata; regenerate after big code changes; Google's own figure is a
+  "very conservative" ~5% lower CPU cost in key threads; instrumented builds run much slower. ThinLTO: `-flto=thin` in
+  compile and link (lld); whether non-LTO objects (our AOT units) link in is not stated on the page.
+- Samsung GOS throttling reports concern the S21/S22 (Exynos 2100/2200); nothing found for the A51. Long-session
+  (15+ minute) thermal behaviour of the A51 is unmeasured here.
+
+**Current build:** `Release` under the NDK toolchain, -O2 (+ -g), no LTO/PGO/visibility flags (PLT calls to `GuestMemory`
+were ~1.7% in the profile). About 85% of the thread is host C++, so a build-level gain applies to nearly all of it.
+
+**Options, ranked by expected gain per risk (all estimates; none measured).**
+1. Build flags for the host code only (not the AOT units): `-fvisibility=hidden` / `-Bsymbolic`, ThinLTO; ~3-8%. Low risk,
+   low effort; Windows/Linux unaffected if kept to the Android build.
+2. PGO of the Android host with a profile from a normal play session (Stage 0 heavy part + menus + a Stage 1 area): ~5-15%
+   (Google's conservative 5% to ~15% for branchy code); medium effort (instrumented build, pull profraw, commit the
+   profdata); low risk; must be regenerated when the code changes much.
+3. One-pass vertex path (decode straight into the GPU vertex format, one cull step, no `std::vector<Vertex>`): ~4-6%;
+   medium-high risk (the draw-call format is shared with the interpolation/skinning replay).
+4. Per-draw instead of per-triangle culling (PPSSPP style) or skip it when no vertex can be outside: ~2-3%; the function
+   exists for PSP-exact clipping (triangles with a vertex behind the camera are not drawn): behaviour risk.
+5. Move `submit` (minus the texture lookup, which reads guest memory) to a worker thread: ~6-8%; the worker must run on a
+   big core (a LITTLE A53 would be slower than the game thread; an ADPF session with the worker thread, not affinity).
+6. Asynchronous GE list execution, as the real PSP does (the GE runs while the CPU continues; the game syncs with
+   `sceGeDrawSync`/`sceGeListSync`): the only option that can remove 40% of the game thread. Today `sceGeListEnQueue` runs
+   the list synchronously and the sync calls are no-ops. Unknown: where DXC syncs relative to its writes to list-referenced
+   RAM, and the fps60 rollback needs the extra list finished before restoring RAM. Needs a sync-point trace first.
+   CORRECTION (2026-12-21, code read): the "40%" is all of `ge_run`; only ~22% of the thread can leave the game thread.
+   The list walker (~13%: fps60 matrix/bone/UV rewriting per command word, `bone_mesh`, `ge_command` dispatch, SIGNAL/FINISH
+   interrupts) must stay synchronous: it rewrites list words as it walks and raises guest interrupts at guest time.
+   Movable: renderer `submit` + sink (13.8%), `drop_triangles_outside` (3.5%), vertex decode (5.4%, if the raw vertex bytes
+   are copied at walk time and decoded on the worker). Safest form = capture-and-replay: the game thread does every guest-RAM
+   read at walk time (list, vertex bytes, texture key/decode) and hands the worker an owned draw record; the worker does
+   cull, merge, Vulkan recording, submit and present. No RAM hazard, so no DXC sync-point knowledge and no conflict with the
+   fps60 rollback. `submit(call, rt_.memory())` still takes GuestMemory (texture lookup), so it must be split first.
+   Sync points that force a drain: block transfers (`set_transfer_sink`, `read_back_framebuffer`), `write_back_frame` at
+   flip/present, settings/shutdown. Their per-frame counts are not measured. Ceiling: ~43 ms -> ~33 ms from this alone.
+7. fps60 host work (22%): second snapshot in the tick-animation redraw, `hook_h1` copies; ~3-5%; medium risk.
+8. Ruled out / low value: uncached vertex memory (1%); GPU vertex decode (`gpu-raw`, no gain, Steam Deck hang risk);
+   30 fps fallback (rejected by the user); ADPF alone (clocks already max); more GPU-side tuning (`res1`).
+Items 1+2 together plausibly give 10-20%, which would bring ~43 ms to ~35-39 ms per game frame: close to, but possibly
+not under, 33 ms. Reaching 60 fps with margin probably needs item 5 or 6 as well.
+
+## 2026-12-21 Yakumo (TeamGDB/Yakumo) Android compared with ours
+
+Read from the public repo (HEAD 1d461e1, 2026-12-18; 35 commits after b61852a, our port base). Yakumo is the MHP3rd
+profile of the same framework. Those 35 commits are graphics/UI only (actor shadows, scene filters, HUD): nothing in
+Android, threading or the renderer's frame loop that we lack. Our Android platform code and renderer are ports: the same
+DecodePool (background texture decode), pipeline cache, frames in flight, pre-rotation and `android_performance.cpp`
+(identical but for names). Differences that matter:
+- Frame model: Yakumo keeps the game at 30 and makes 45/60/90/120 by renderer-side interpolation (older frame redrawn with
+  blended transforms), plus a governor that steps the rate down. We run two logic ticks and an extra draw on a RAM snapshot
+  per 30 fps frame, so roughly twice the guest and host CPU per game frame. Yakumo's weak-phone reports (Redmi 12C Mali-G52:
+  ~100% at 30; issue #330 Snapdragon 685: 5-20 fps in large fights, open) are at 30 fps and show a CPU limit too.
+- ADPF hints are on by default in Yakumo (25 ms target); ours are dormant on purpose (30 fps value).
+- Build: Yakumo has no LTO/PGO in its release scripts either (`PSPRECOMP_LTO` OFF); AOT code is separate hidden-visibility
+  overlay libraries at -O2 -g0. No build-flag evidence to borrow from it.
+- The renderer records and submits on the game thread in Yakumo too; its only worker threads are the texture DecodePool
+  and background pipelines. A submit/GE worker would be new, not borrowed. DecodePool already copies a texture out of guest
+  memory (TextureSnapshot) and decodes it on workers: the capture step proposed for option 6 exists for textures.
+- Neither sets sustained-performance mode, GameMode, thread priority or affinity.
+- FOUND IN THE SHARED FRAMEWORK (deps/PSPRecomp/CMakeLists.txt:58-108, OFF by default, not set by our Android build):
+  `PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH` (removes the per-store `write_watch_enabled_` test in AOT stores,
+  guest_memory.hpp) and `PSPRECOMP_AOT_PRODUCTION_FASTPATHS` (removes counter/observer branches in chained calls,
+  runtime.hpp). They touch the game's own code (~15% of the thread) and every guest store. Cost: write-watch diagnostics
+  (ALJIBAXC_TRACE_WRITE_*) unavailable in that build; every AOT unit rebuilds. Gain unmeasured. Not checked: that nothing
+  non-diagnostic uses write watch (only the include in fps60.cpp was found).
+- Not checked: our default present mode on the A51 (MAILBOX, 3 images measured) against Yakumo's FIFO default.
+
+UPDATE 2026-12-21 (counters, A51 Stage 0): no block transfers, one forced wait per new frame (the picture copy), so a
+render worker would rarely need draining. But the load is ~2900 GE draws per new frame of ~7 vertices each, ~2.5-3 us per
+draw all-in. New option 3b: batch consecutive PRIMs with unchanged state in `GeState::draw_primitive` into one DrawCall
+(PPSSPP's deferred draws), so decode, cull, the DrawCall's four 64-byte matrices, its `std::vector<Vertex>` and `submit`
+bookkeeping run once per batch (the renderer already merges 2439 -> 51 Vulkan draws later). Not measured; a per-draw cost cut of
+30-60% would save ~5-10 ms of the ~43 ms per game frame. Lower risk than a worker, and it helps every platform.
+
+READ OF `GeState::draw_primitive` (ge_state.cpp:1242-1438, 2026-12-21). Per GE draw: (1) the reused `call_` (vectors keep
+capacity, so no per-draw allocation of vertices/indices) gets ~40 state fields copied, among them LightingState (308 B),
+TextureState (92 B) and four 64-byte matrices: the DrawCall is 984 B (x86 sizes), ~2% of a 2.5-3 us draw, so not the lever;
+(2) indexed prims: an index-resolve loop with min/max and rebase; (3) `decode_vertices` is called twice (a count-0 probe for
+the stride, then the real decode; the probe is layout arithmetic only); (4) bone hook for skinned draws; (5) `drop_triangles_outside`
+(PSP-exact, needs depth clipping off); (6) the sink -> trace_tex_draw + `submit` (state compare with the previous draw,
+texture lookup, merge into a Vulkan draw). Batching consecutive PRIMs of one setup (A prim leaves VADDR/IADDR to advance, so a
+run of prims shares its setup) would run (1),(3),(5)-setup and (6) once per batch. Conflicts to design around: DrawCall's
+vertex_address/index_address/primitive_count/command_address/call_return identify "the same draw next frame" (interpolation,
+debug picks, trace_tex); skinned draws go through bone_hook_ per draw; strips/fans cannot be joined; each indexed prim is rebased
+on its own lowest index; the raw-vertex path points into guest RAM. Realistic gain: per-vertex work stays (decode_run 3.4%,
+drop 3.5%, vertex write ~1%); the fixed part is own 2.3% + most of submit's 13.8% + decode setup: ~15% of the thread at most,
+50-70% of it saved = ~7-10% (about 3-4.5 ms of 43), i.e. similar to the submit worker, not the 12-23% I wrote above.
+`write_back_frame` (vulkan_renderer.cpp:7619) waits for the PREVIOUS frame's fence at every new frame, copies 480x272 out of
+the GPU readback buffer and stores it into guest VRAM: the 94 ms/s of "picture copies" is wait + copy + store, not split yet.
+The old perf-base log's [render-split]/[stalls] (lists = decode + draw(host, texture, record); present; writeback) is from the
+1.01-era build (per-command clock reads) and does not apply; a new -Test perf-base run on the current build gives the split.
+
+## 2026-12-21 Crackling music on Windows (first seen), and a test plan for later
+Observed (user, RTX 3080 Ti, 1.01 build, WASAPI 44100 Hz / 441-frame buffer, render 2400x1360): while recording a run
+(`--record`), the music crackled in the load-save menu; sound effects sounded fine. First time on PC; the same sound as on
+Android. Checked so far, read-only:
+- The recording's log (`ALJIBAXC_PERF=log`): no `ran dry` events, no `took nothing ... dropped` lines, game frames 0.7-5 ms at
+  59.9-60 fps. One stall as the menu opens (a 120-vblank window with 86 flips). So the game fed audio on time and the
+  device kept taking it, as far as the host can see.
+- A fast replay with `--dump-audio` (the samples before the device): no zero-run dropouts; the music channel (ch2) shows no
+  isolated discontinuity, only a few passages with more high-frequency content (9.0 s and 13.9 s into the channel), which the
+  scan cannot tell from the music itself. The dump holds samples, not their timing, so late delivery cannot show in it.
+- A plain play-through of the same section (no `--record`): no dry events; whether it crackled was not noted.
+Open: whether the crackle depends on the device buffer (as on Android) or is in the music decode or the menu.
+
+Tests to do later (each real time, same recording so the game state is identical; the crackle recording is
+`stage0_b.rec`). The replay stops at 700 frames, past the load menu; the game exe must be launched with `Start-Process -Wait`
+(PowerShell's `&` does not wait for a GUI program). Listen for the crackle in the load menu in each run:
+- A, default: `AljibaXC.exe --replay stage0_b.rec --frames 700`
+- B, 2048-frame device buffer: the same with the environment variable `SDL_AUDIO_DEVICE_SAMPLE_FRAMES=2048` (SDL reads its
+  hints from the environment; the `[sdl] audio driver` log line shows the size used).
+- Optional C, another driver: `SDL_AUDIO_DRIVER=directsound`.
+- A crackles and B does not: the device buffer is too shallow for the feeding jitter, as on Android, and a floor
+  (like `android_audio_min_frames`) would belong on the desktop too. Both crackle: look at the music decode (ATRAC3) and the
+  menu. Neither: it needs the recorder or something else in that session.
+- Also to try then: `--dump-audio` of the same replay with a low-level scan per ATRAC3 frame (1024 samples), and recording the
+  menu with `ALJIBAXC_PERF=log` saved right after (aljibaxc.log is overwritten by every run).
+
+### 2026-12-22 The Windows crackle again: `--record` leaves no audio queued ahead
+Seen again in a `--record` run (59.9 fps, about 15 ms of 16.7 idle). This log has `ran dry` lines: 54 on ch2 (music) within
+about 4 s, nearly all 7.4-9.3 ms, until the counter's limit of 60 lines, so how long they went on is unknown.
+- Cause (code + trace): normal play uses Clock::RealTime, where `Kernel::sleep_audio` keeps 4096 frames (~93 ms) queued.
+  `--record` uses the paced Virtual clock, which skips that branch: a blocking output waits exactly its own play time.
+- The same recording replayed on Linux (2026-12-20 build, ALJIBAXC_TRACE_AUDIO=1): ch2 gives 2048 samples every 46.4 ms and
+  ch1 256 every 5.8 ms, exactly their play times. Nothing is spare, so any host delay is a gap in the sound.
+- Not established: why the delay is so often ~8.3 ms; that the 2026-12-21 crackle (also `--record`, no `ran dry` lines; gaps
+  up to 3 ms are not logged) is the same. It does not explain Android's crackle.
+- Confirmed by ear (user, 2026-12-22, same exe and settings): no crackle without `--record`, crackle again with it.
+- Fix (2026-12-22; heard by the user on Windows: the crackle is gone, the music now skips a little while recording; parked): `SdlAudio::set_lead(4096)` with `--record`: silence before
+  a channel's first output and again after it runs dry. `queued_frames` then returns -1, so the game's questions about the
+  queue are answered by game time, as in a headless replay, not by the device. A queue above 4 leads is dropped. Sound is
+  up to ~93 ms late while recording, about as in normal play. Normal play and Android are unchanged (lead 0).
+
+## 2026-12-22 60 fps: Maria's sub-weapons and Item Crashes, the Stage 2' skeleton (reports 019-024)
+Read from the reports' pictures and memory dumps and the generated code; no recording of these scenes yet, so nothing below
+has been replayed. The label in `before.txt` is one list ahead of the picture: a picture labelled "real" is the EXTRA frame.
+- Sub-weapon codes: Maria uses Richter's two bytes (kBase+0x3F5A2C, player +0x405) with codes of her own: 1 Cardinal, 2 Cat,
+  3 Turtle, 4 Dragon, 5 Musical Notes, 6 Egg (the pickups' TaskObject +0xA4, report_020). TaskSubWeapon +0x44 seen: 9 the
+  Cardinal's Item Crash, 13 the Musical Notes'.
+- Musical Notes Item Crash (update 0x11B934, data: ten notes of 0x40 bytes from +0x50, arrived flag +0x8D, state +0x2D0):
+  every tick copies each arrived note's place from camera_view_rect. The camera moves in tick 1 only, so the extra frame drew
+  them in the real frame's view: 2.1 px off in every extra frame of report_024 = the camera's half step (6.45 units).
+  Correction: NOTES_CRASH (scene layer, stage 7).
+- Phoenix (update 0x114EE8, actor at data +0x50, state +0x2FD): flying in and out its place follows a timer counted only when
+  g_frame_substep is 0. Report_020, rising: about 19 px a real frame, 5.5 of them in the extra frame. Probable cause: an
+  earlier move in tick 2 marked the actor as a tick-2 mover for good (PosHistory::tick2_moves), so ACTOR_POS left it.
+  Correction: PHOENIX_EXIT. The cause given here was wrong: see "Maria's Phoenix" below.
+- Open, need a trace: Maria's body at a throw or attack (reports 019, 021, 023: one extra frame as the arms go from crossed
+  to stretched shows a deep lunge neither real frame has; the regular attack does the same, b018 and b044 of report_023);
+  Maria drawn too high for one extra frame in the Phoenix crash (report_020 b184); the skeleton's green sword trail carried
+  on past the sword after it stopped (report_022 b235-b241, stage 3 area 18).
+
+### 2026-12-22 Maria in Stage 1 (reports 027-029, recording rec-maria-20261222-011310, Linux replays)
+Every replay matched the recording's game state. Numbers are from draw captures: an extra frame's place against the middle of
+the real frames around it.
+- Turtle: TaskSubWeapon +0x44 = 3 thrown (shell actor data +0x50, nine pieces), 11 Item Crash (update 0x11814C; two half shells,
+  actors data +0x2C0 and +0x530, nine pieces each; rest distances +0x7A0, distances +0x7E8, shared speed +0x830, state +0x861).
+  Each piece is a node with no motion. Every tick, both of them, the game sets the node's own matrix (+0xB0) from its distance
+  (never below its rest distance) and, as the pieces fly off, a small random turn. Only the draw after tick 1 updates the
+  model-space matrices (+0xF0), which the extra frame then drew: the assembled shell in the frame the crash makes it (v6407);
+  pieces guessed half a step past their stop (up to 92 units); half to all of them not moved where DECEL_HOLD or the
+  "another object" test refused the guess.
+  Correction TURTLE_SHELL (scene layer, every stage): the nodes stay as tick 2 left them and kLibBones is run on the model. After:
+  no shell at v6407, 0 units past the stop, no piece unmoved, flying off at most 6.6 units off the middle (was 78).
+- Musical Notes: the 2026-12-22 correction was listed for stage 7 only and never ran in Stage 1. Now listed for every stage:
+  1.98 px off the middle on average before, 0.02 after (worst 1.23).
+- Why every stage: both corrections know their object by the weapon's own code (3, 11 and 13), which only Maria's weapons
+  have, and she can use them in any stage. The user saw them work in the listed stages and the fault remain elsewhere
+  (2026-12-22). Listed with kAnyStage: five replays (Maria's and four of Richter's) have frame traces identical to before.
+  Not yet seen in another stage.
+- Skeleton ninja's somersault (report_028, v7613-7650), not changed: its in-between poses come from its own motion and turn half
+  way between the real ones (BONE_BODY hardly acts there; at v7645 the arm bones, turning over 130 degrees, do not split evenly). The
+  real frames themselves turn unevenly (torso 45, 139, 39 degrees in a row, about changing axes). Open: whether it looks as odd
+  at 30 fps or on PPSSPP.
+- Real pictures unchanged by the corrections. Forced on in recordings of stages 2, 4, 6, 8, 10 and 11: frame traces identical
+  (no Maria there, so this shows only that nothing else is touched).
+
+### 2026-12-22 Maria's Phoenix (Item Crash, report_020; recording rec-maria-phoenix-20261222-094957, Linux replays)
+Game stage 7 is the menu's Stage 4'. Six crashes: two in area 65, two on the raft (area 66), two in Stage 1. All replays matched the game state.
+Numbers are of the drawn pictures: an extra frame's place against the middle of the real frames around it.
+- Flight: the Phoenix never moved in an extra frame, in any crash. ACTOR_POS wrote its half step to the actor's place (+0x90), but
+  the re-animation's first call (kActFn39240) takes the place from the base place (+0x10) again. A trace of +0x90 as we wrote it
+  showed it right while the picture had not changed: measure the drawn picture. On the raft it was also skipped as moved by
+  tick 2 (the raft carries it). PHOENIX_EXIT now writes +0x10 as well. Body, mean: area 65 2.1 -> 1.1 px, raft 4.2 -> 1.4,
+  Stage 1 1.6 -> 0.9. Any other re-animated actor that ACTOR_POS moves may have the same fault: not looked at.
+- Maria 37 px too high for one picture (b184): the Phoenix takes hold of her in tick 2 (parent, actor +0x48) and the extra frame hung
+  her there still in her standing pose. PHOENIX_LIFT: no parent for that picture. 37.4 -> 1.9 px (raft 37.9 -> under 3).
+- Not changed: one picture 10 px off as the Phoenix lets go (v4758, v6050, v8242): her place and her pose jump opposite ways.
+- Both corrections run in every stage (known by the weapon's code 9). Real pictures unchanged; four recordings of Richter identical.
+- The Stage 2' skeleton's sword trail (report_022): three slashes of this recording are clean but for a thin strip below the sword in
+  the first extra picture after it stops. The user sees it fixed. Which change did it is not known.
+
+## 2026-12-22 Text language (European BOOT.BIN, read from the code; not run yet)
+- game_init (0x29350) reads the PSP system language once (sceUtilityGetSystemParamInt 8): 2 fr, 3 sp, 4 ge, 5 it kept, all
+  else 1 English, into g_language (0x2EE464) and g_language2 (0x2EE468, the save dialogs). About 50 places read it, and
+  gl_pack.res / opening.res stay loaded in the language they were read in. main passes it on to the extras
+  (launcher_set_option); PCE.ELF, PS.ELF and PEKE.ELF hold paths for the same five languages.
+- Leaving OPTIONS: state 0x25C fades out, 0x294 asks save_changed (0x2C3CC: save 0x37011C against its copy 0x390BEC), then
+  0x295 autosaves, 0x194 / 0x195 title menu. Entering OPTIONS (0x258) copies save -> copy (0x2C3B0); a successful save does
+  NOT refresh the copy (only loads copy, the other way), so the copy cannot tell that a save was written.
+- BOOT.BIN started with "PSPDRAQ", code: any code but 1 goes on without the logos to state 200, autoload (0x193), title menu.
+
+## 2026-12-22 Uneven letters in our menu labels (measured on every letter of the label textures)
+- The disc's label rows are not all on one baseline or at one size. press00: every row but the first a pixel higher in
+  German, Italian and Spanish (SALIR's I, TERMINA's N), so dy 1. key_c00 and menu01 draw the same font at slightly
+  different sizes (German 9.8 / 9.4 pixels tall, Spanish 9.0 / 9.4): there a shift only moves the fault, so the odd letters
+  (ge G N R S J V, it B, sp E N P V Z) are taken from a row that matches the rest. key_c02 (German) and save00 (French,
+  Spanish): some rows a pixel off, corrected by dy; render_save_line did not apply dy before.
+- native_menu_glyphs.inc is corrected by hand: tools/menu_font/gen_table.py would bring the faults back.
+- Checked by rendering all labels of the five languages outside the game with the host's own rules. Not run in the game yet.

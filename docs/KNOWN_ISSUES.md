@@ -13,6 +13,8 @@ RESEARCH.md when it is fixed or explained.
 | About 4 s at 30 fps after the save screen loads | Linux (Steam Deck); others unchecked | `gap 2/2` in every Deck run, outside gameplay; not investigated |
 | Some enemies move at 30 fps in 60 fps mode | all | Draw-driven motion; not investigated per enemy |
 | Android performance hints off | Android | Need a frame-rate-dependent target and device measurements |
+| Android: crackling sound | Android 1.00, 1.01 | 2026-12-20 user report, both releases. Hypothesis (code only): the device buffer is the system burst (192-256 frames), two buffers ahead = 8-11 ms margin in SDL's mixing thread; 1.02 sets a floor (`android_audio_min_frames`, unverified). New `ran dry` log lines separate game-side starvation. 2026-12-21: parked, not reproducible: the user heard no crackle on the Galaxy A55 or the Odin 3 (1.01 release, buffer test runs); cause unknown, the floor stays the plan if it returns |
+| Android: poor DXC speed on Anbernic RG556 (Mali) | Android 1.00, 1.01 | 2026-12-20 user reports. Galaxy A51 (Exynos, Mali-G72) measured 2026-12-20: Stage 0's heavy parts run 13-21 fps, CPU-bound on the game thread; 62% of it was `steady_clock::now()` called per GE command (a system call there). 1.02 test builds time the list work once per list run instead: the heavy part's new frames went from about 6-8 a second to about 12-18 (derived from `[gpu] status`; the fps figure counts presents and was misleading): still slow. 1.02 test build (repeat presents skipped on Android): Stage 0 heavy part 28-40 new frames/s on the A51 (menus 60), smoother but not full speed; ~23 ms of CPU per new frame against 16.7 needed. Next: profile that build, 30 fps mode comparison. Other stages, other devices and other 1.01 slow spots not measured. RG556 not measured: capture procedure in docs/PERFORMANCE.md; other suspects (GPU compat on Mali, per-flip write-back, pass load/store) not supported by the A51 data |
 | PSPRecomp, vcpkg and the sniper SDK image not pinned | build | Cloned at their default branch, SDK image `:latest` (Yakumo pins it by digest): two builds of one commit may differ |
 | `recomp/README.md` "Known gaps" section is historical | docs | Many items listed there are done; trust code and this file |
 | Stage 5 cutscene where Death appears: a flying skull clips into the camera for a few pictures | Linux replay, user's report_021 | The torn shape is in the real frames too, so the in-betweens do not make it; not compared with a PSP or PPSSPP |
@@ -96,6 +98,9 @@ Open (60 fps, user 2026-12-14, alternate stages):
 
 ## Parked (decided not now)
 
+- Stage 4' raft ride, Maria's Cardinal Item Crash: the fireballs come down in uneven patterns
+  (user, 2026-12-22, Windows, 60 fps, with the Phoenix corrections in). Undetermined whether it is ours
+  or the original game's; parked by the user. Not investigated: not compared at 30 fps, on PPSSPP or on a PSP.
 - Stage 7, Annette's bats as they are sent up (report_029, area 99; user parked
   2026-12-14): undetermined whether the recompilation or the game's own. Not reproduced:
   in the replay of rec-test-085326 their bones are half way and the report's frame pacing
@@ -132,3 +137,12 @@ Open (60 fps, user 2026-12-14, alternate stages):
   today; needs MWCC PSP 2.4.1.01): could later replace hot or modded functions
   with native C. lemiur/Game-Decompilation-Skill-For-Claude (CC BY 4.0) fits
   that work as a separate skill set.
+- Maria at 60 fps, open: the skeleton ninja's somersault looks odd (report_028; the in-between poses are half way between the
+  real ones, to be compared at 30 fps); Maria is 10 px off for one picture as the Phoenix lets go of her (Cardinal Item Crash).
+  Her Turtle, Musical Notes and Phoenix corrections run in every stage; seen working by the user on Windows (2026-12-22).
+- Music crackle on Windows during `--record` only (cause found and fixed 2026-12-22: recording queued no audio ahead; the music
+  still skips a little while recording, parked;
+  RESEARCH "The Windows crackle again"; normal play is clean). First note, before the cause was known:
+- Music crackle in the load-save menu on Windows (seen once, 2026-12-21, during a `--record` run on the 1.01 build; not
+  reproduced in a plain run, cause unknown; the log shows no late audio feeds). Test plan in RESEARCH,
+  "Crackling music on Windows". The Android crackle (fixed on the A51 by the 512-frame floor) may be related.

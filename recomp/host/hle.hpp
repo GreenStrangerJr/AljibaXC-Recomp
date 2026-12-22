@@ -71,8 +71,11 @@ std::uint32_t vfpu_rng_state();      // the VFPU random generator (host state, s
 void vfpu_rng_set(std::uint32_t state);
 std::uint64_t vfpu_rng_calls();
 
+unsigned saves_written();            // saves the game has written since this program started (hle_system.cpp)
+
 // Set when the game requests sceKernelLoadExec / sceKernelExitGame.
-struct ExitRequest { bool pending = false; std::string path; std::vector<std::uint8_t> args; };
+// new_language: the restart is for the language chosen in the menu, over any --language.
+struct ExitRequest { bool pending = false; std::string path; std::vector<std::uint8_t> args; bool new_language = false; };
 ExitRequest &exit_request();
 
 }  // namespace aljibaxc

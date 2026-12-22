@@ -10,6 +10,11 @@ struct VideoBackend {
     virtual void list_done() {}
     // A display list (re)starts running: the CPU may have written guest memory since.
     virtual void list_resumed() {}
+    // One run of a display list (from its start or a stall, to its end or the next stall)
+    // is about to begin / has ended: where the renderer times the list work, once per run
+    // instead of once per GE command (a clock read each; Android 1.02, see DECISIONS.md).
+    virtual void ge_run_begin() {}
+    virtual void ge_run_end() {}
     // sceDisplaySetFrameBuf changed the shown buffer (the game flipped), at the moment it did.
     virtual void flip(std::uint32_t fb, std::uint32_t width, std::uint32_t fmt) { (void)fb; (void)width; (void)fmt; }
     virtual void present(std::uint32_t fb, std::uint32_t width, std::uint32_t fmt) { (void)fb; (void)width; (void)fmt; }

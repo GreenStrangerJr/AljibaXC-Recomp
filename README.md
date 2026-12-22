@@ -32,7 +32,8 @@ It is not an emulator. It draws with its own Vulkan renderer.
 - **High resolution:** up to 8x, with anti-aliasing and anisotropic filtering.
   Rondo of Blood uses sharp square pixels.
 - **Settings in the game's own OPTIONS screen**, including a voice language
-  (English or Japanese) for each game.
+  (English or Japanese) for each game and, with the European release, the text
+  language (English, French, German, Italian or Spanish).
 - **HD texture packs** made for PPSSPP work as they are.
 - **Real PSP saves** load directly.
 - Keyboard and gamepad. Settings, saves and captures stay in the program's folder.

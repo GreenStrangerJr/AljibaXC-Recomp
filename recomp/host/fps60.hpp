@@ -9,6 +9,9 @@ double fps60_overhead_ms();   // total time spent saving/restoring RAM (for the 
 // This frame runs an extra game frame (60 fps from the game itself): 2D screens in
 // the hybrid mode, every frame in fps60_mode 1. False: the game runs at 30.
 bool fps60_extra_frames_active();
+// True while the auto mode (settings fps60_auto) has dropped the extra frame because 60 fps did not
+// fit in the 33 ms of a game frame; the game then runs at 30 and at full speed.
+bool fps60_auto_shedding();
 // The judder meter's results (ALJIBAXC_JUDDER=1, or always with --replay): printed at exit.
 void fps60_report();
 // True while the host builds the extra frame (its calls and draw block run on a

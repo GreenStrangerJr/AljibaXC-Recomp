@@ -90,7 +90,9 @@ namespace {
 //      the crows' feathers (FEATHERS) and particles owned by effect objects
 //      (PARTICLE_OBJECT).
 // 3. Listed scenes only: MATRIX_TURN, TRAIL_PARKED, BALL_CORE, SHAFT_ORBS,
-//    KEEP_NEW_MODEL, BACKDROP, GLYPHS, LAST_AGE, SHOT_HOLD.
+//    KEEP_NEW_MODEL, BACKDROP, GLYPHS, LAST_AGE, SHOT_HOLD, RIDE_CAM, NODE_FLAGS,
+//    OWNER_FAR, BONE_ACCEL, NOTES_CRASH, PHOENIX_EXIT, TURTLE_SHELL,
+//    PHOENIX_LIFT.
 //
 // A correction's own switch, when set, wins (=1 turns one back on with the rest off).
 // Not corrections, so kept: the RAM snapshot and its restore (FULLCOPY, UNDO_JOURNAL,
@@ -1898,7 +1900,14 @@ struct Draw3D { std::uint32_t tex, count; float w[3], b[3], c[3]; std::uint8_t p
 using DrawKey = std::pair<std::uint32_t, std::uint32_t>;
 std::vector<Draw3D> list_draws(psprecomp::Runtime &rt, std::uint32_t start, bool with_vertices = false) {
     const FastMem m(rt);   // RAM read through a pointer (fast_mem.hpp)
+    // A frame has hundreds of draws and the vector grew by doubling (a realloc and a move of every draw's vector each time):
+    // start at the size of the last list walked (two kinds: plain and with vertices).
+    static std::size_t capacity_hint[2] = {64u, 64u};
+    std::size_t &hint = capacity_hint[with_vertices ? 1 : 0];
+    struct HintUpdate { std::size_t &h; const std::vector<Draw3D> &o; ~HintUpdate() { h = std::max<std::size_t>(64u, o.size() + o.size() / 8u + 16u); } };
     std::vector<Draw3D> out;
+    out.reserve(hint);
+    const HintUpdate update{hint, out};
     std::uint32_t pc = start, base = 0, offset = 0, vtype = 0, tex_lo = 0, tex_hi = 0, stack[16], vaddr = 0, iaddr = 0;
     int depth = 0, world_i = 0, bone_i = 0;
     auto es = [](int fm) { return fm == 1 ? 1 : fm == 2 ? 2 : fm == 3 ? 4 : 0; };
@@ -1906,7 +1915,13 @@ std::vector<Draw3D> list_draws(psprecomp::Runtime &rt, std::uint32_t start, bool
     float world[12]{}, bone0[12]{};
     auto target = [&](std::uint32_t d) { return (((base | d) + offset) & 0x0FFFFFFCu) | 0x08000000u; };
     auto f24 = [](std::uint32_t d) { const std::uint32_t b = d << 8; float r; std::memcpy(&r, &b, 4); return r; };
-    for (unsigned steps = 0; steps < 4000000u && out.size() < 20000; steps++) {
+    // With vertices (the mesh pass, every real and extra frame): its readers (mesh_index, the
+    // TRACE_TEX dump) skip draws without vertices and never read the centre `c`, so those draws
+    // are not kept and the centre is not worked out (it read up to 32 vertices of every draw,
+    // the biggest cost of this walk on the A51, 2026-12-21). `seen` counts every draw for the
+    // 20000 limit as before, so the same draws are kept.
+    std::size_t seen = 0;
+    for (unsigned steps = 0; steps < 4000000u && seen < 20000; steps++) {
         if (!m.contains(pc, 4)) return out;
         const std::uint32_t w = m.load32(pc), cmd = w >> 24, d = w & 0xFFFFFFu;
         std::uint32_t next = pc + 4;
@@ -1944,8 +1959,9 @@ std::vector<Draw3D> list_draws(psprecomp::Runtime &rt, std::uint32_t start, bool
                 place(col == 7 ? 4 : col >= 4 ? 2 : 0, 1);
                 place(es(int(vtype >> 5) & 3), 3);
                 const int pos = place(es(pf), 3);
+                ++seen;
                 unsigned got = 0;
-                for (std::uint32_t i = 0; pf && pos >= 0 && i < count && i < 32u; i++) {
+                for (std::uint32_t i = 0; !with_vertices && pf && pos >= 0 && i < count && i < 32u; i++) {
                     std::uint32_t idx = i;
                     if (ifmt) { const std::uint32_t a = (iaddr | 0x08000000u) + i * isz; if (!m.contains(a, isz)) break; idx = isz == 1 ? m.load8(a) : isz == 2 ? m.load16(a) : m.load32(a); }
                     const std::uint32_t a = (vaddr | 0x08000000u) + idx * vs + std::uint32_t(pos);
@@ -1973,7 +1989,7 @@ std::vector<Draw3D> list_draws(psprecomp::Runtime &rt, std::uint32_t start, bool
                         dr.v.push_back(x);
                     }
                 }
-                out.push_back(dr);
+                if (!with_vertices || !dr.v.empty()) out.push_back(std::move(dr));
             }
             if (ifmt) iaddr += count * isz; else vaddr += count * vs;
             break;
@@ -3285,6 +3301,105 @@ void place_item_cross(psprecomp::Runtime &rt) {
     }
 }
 
+// Maria's Musical Notes Item Crash (TaskSubWeapon, +0x44 = 13; its update is 0x11B934):
+// ten notes, 0x40 bytes each from data +0x50, their place first. Every tick puts each note
+// that has arrived (+0x8D of the note's record base, or any later state, data +0x2D0) at a
+// fixed place in the camera's view rectangle. The camera moves in tick 1 only, so tick 2
+// leaves the notes in the real frame's view while the extra frame's is half a step on: they
+// shook sideways while the screen scrolled (report_024: 2.1 px in every extra frame, the
+// 6.45 units of the camera's half step). They take the camera's step; a note still flying in
+// (state 0, not arrived) moves in the world and is left alone.
+// ALJIBAXC_FPS60_NOTES_CRASH=0: off.
+void place_item_notes(psprecomp::Runtime &rt) {
+    if (g_hold_cut || g_after_cut_frame || (g_cam_drawn_step[0] == 0.0f && g_cam_drawn_step[1] == 0.0f)) return;
+    if (!scenes::on(scenes::kNotesCrash, corrections_on())) return;
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x600u); ++i, t = m.load32(t + 4u)) {
+        if (m.load32(t) != kSubWeaponVtable || m.load32(t + 0x44u) != 13u) continue;
+        const std::uint32_t d = sub_weapon_data(m, t);
+        if (!d) continue;
+        const std::uint32_t state = m.load32(d + 0x2D0u);
+        if (state != 0u && state != 2u && state != 3u) continue;   // 4: over, no longer placed
+        for (std::uint32_t n = 0; n < 10u; ++n) {
+            const std::uint32_t r = d + n * 0x40u;
+            if (state == 0u && m.load8(r + 0x8Du) == 0u) continue;
+            for (std::uint32_t k = 0; k < 2u; ++k) {
+                const float at = load_f(rt, r + 0x50u + k * 4u);
+                jstore_f(rt, r + 0x50u + k * 4u, at + g_cam_drawn_step[k]);
+            }
+            scenes::acted(scenes::kNotesCrash, kernel().vcount());
+        }
+    }
+}
+
+// Maria's Cardinal Item Crash (TaskSubWeapon, +0x44 = 9; its update is 0x114EE8): the
+// Phoenix's actor (data +0x50) while it flies in or out (state, data +0x2FD: 1, 5, 12, 13,
+// 14). There its place follows a timer (+0x2F8) that is counted down only when
+// g_frame_substep is 0, so once a real frame, in tick 1: the extra frame drew it where the
+// real frame had it (report_020). Two things kept ACTOR_POS from moving it:
+// - its re-animation (kActFn39240) takes the place (+0x90) from the actor's base place
+//   (+0x10) again, so the half step has to be written there as well;
+// - the raft of game stage 7 area 66 carries it in tick 2 too, and an actor moved by tick 2
+//   is left where tick 2 has it (PosHistory).
+// It takes half its last real step. 0: none. ALJIBAXC_FPS60_PHOENIX_EXIT=0: off.
+// `held` gets the actor in every state (PHOENIX_LIFT, where it is attached_calls' parent).
+std::uint32_t phoenix_actor(psprecomp::Runtime &rt, std::uint32_t &held) {
+    held = 0;
+    const bool on = scenes::on(scenes::kPhoenixExit, corrections_on());
+    std::FILE *const ftf = frame_trace();
+    const bool lift = scenes::on(scenes::kPhoenixLift, corrections_on());
+    if (!on && !lift && !ftf) return 0;
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x600u); ++i, t = m.load32(t + 4u)) {
+        if (m.load32(t) != kSubWeaponVtable || m.load32(t + 0x44u) != 9u) continue;
+        const std::uint32_t d = sub_weapon_data(m, t);
+        if (!d) continue;
+        const std::uint32_t state = m.load8(d + 0x2FDu);
+        if (lift) held = d + 0x50u;
+        if (ftf) {
+            const auto it = g_pos.find(d + 0x50u);
+            std::fprintf(ftf, "v%u phoenix %08X state %u timer %u flags %08X at %.2f %.2f %.2f, tick 2 mover %d, real %.2f %.2f %.2f\n", kernel().vcount(), d + 0x50u, state, m.load32(d + 0x2F8u),
+                         m.load32(d + 0x50u + 0x130u), double(load_f(rt, d + 0xE0u)), double(load_f(rt, d + 0xE4u)), double(load_f(rt, d + 0xE8u)), it == g_pos.end() ? -1 : int(it->second.tick2_moves),
+                         it == g_pos.end() ? 0.0 : double(it->second.now[0]), it == g_pos.end() ? 0.0 : double(it->second.now[1]), it == g_pos.end() ? 0.0 : double(it->second.now[2]));
+        }
+        if (!on) return 0;
+        return state == 1u || state == 5u || (state >= 12u && state <= 14u) ? d + 0x50u : 0u;
+    }
+    return 0;
+}
+
+// Maria's Turtle (TaskSubWeapon): the models of the shell, which breaks into nine pieces when
+// thrown (+0x44 = 3; actor data +0x50) and comes together from eighteen in the Item Crash
+// (+0x44 = 11; actors data +0x2C0 and +0x530, its update is 0x11814C). Each piece is a node
+// with no motion: every tick the game sets its own matrix (+0xB0) from its distance and a
+// small random turn, but only the draw after tick 1 brings the model-space ones (+0xF0) up to
+// date. The extra frame drew the old ones: the whole shell for one picture as the crash made
+// it (report_027 b173), pieces guessed half a step past where they stop (b201, b203), or left
+// at 30 fps where the guess was refused (b250 on; report_028). So the nodes are left as tick 2
+// has them and the game's own step (kLibBones) is run on them.
+// ALJIBAXC_FPS60_TURTLE_SHELL=0: off.
+std::vector<std::uint32_t> turtle_shells(psprecomp::Runtime &rt) {
+    std::vector<std::uint32_t> models;
+    if (!scenes::on(scenes::kTurtleShell, corrections_on())) return models;
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x600u); ++i, t = m.load32(t + 4u)) {
+        if (m.load32(t) != kSubWeaponVtable) continue;
+        const std::uint32_t code = m.load32(t + 0x44u);
+        if (code != 3u && code != 11u) continue;
+        const std::uint32_t d = sub_weapon_data(m, t);
+        if (!d) continue;
+        for (const std::uint32_t at : {code == 3u ? 0x50u : 0x2C0u, code == 3u ? 0u : 0x530u}) {
+            if (!at || !m.contains(d + at, 0x240u) || (m.load32(d + at + 0x130u) & 1u) == 0u) continue;
+            const std::uint32_t model = m.load32(d + at + 0x40u);
+            if (model && m.contains(model, 0x60u)) models.push_back(model);
+        }
+    }
+    return models;
+}
+
 // ALJIBAXC_TRACE_WORDS=hex,hex,... (diagnostics): those floats at H1 (after tick 1)
 // and at H2 (after tick 2) of every frame.
 void trace_words(psprecomp::Runtime &rt, const char *when) {
@@ -3410,7 +3525,9 @@ bool tick_anim_redraw(psprecomp::Runtime &rt, AllegrexContext &c) {
     kernel().call_guest(c1, kDrawBlock, {0, 0, 0, 0}, [&rt, rng](AllegrexContext &ctx, std::uint32_t) {
         auto &mm = rt.memory();
         const std::uint32_t idx = mm.load32(kListIndex) & 1u, list = kListMain + idx * 0x40000u;
-        std::vector<std::uint8_t> keep(0x40000);
+        // Reused every frame: a fresh 256 KiB vector a frame cost a zero fill, allocator churn and page faults.
+        static std::vector<std::uint8_t> keep;
+        keep.resize(0x40000);
         mm.copy_out(list, std::span<std::uint8_t>(keep.data(), keep.size()));
         std::vector<Range> refs = list_reads(rt, list, list, list + 0x40000u);
         std::vector<std::vector<std::uint8_t>> ref_bytes;
@@ -3446,6 +3563,64 @@ bool tick_anim_redraw(psprecomp::Runtime &rt, AllegrexContext &c) {
     return true;
 }
 
+// ---- Auto 30 fps when 60 does not fit: A TEST AID ONLY (AljibaXC) ----
+// Off unless ALJIBAXC_FPS60_AUTO=1. The project is about 60 fps: this is never a default and has no setting.
+// It shows what a device could do at 30 (the work per game frame in the log) when 60 does not fit.
+// The game waits for the vblank, so a game frame whose work (two ticks, two draws, the snapshot, the
+// lists) takes longer than 33 ms slips to three vblanks or more: 20 game frames a second or less, in slow
+// motion, although the screen still shows 60 flips (a Galaxy A51 in Stage 0: ~43 ms of work). The work is
+// measured from H1 to H1 minus the time the kernel idled (waiting for the vblank). When its average stays
+// above kShedMs the extra draw is dropped (the game runs at 30 fps, full speed); it is brought back when
+// the measured work at 30 times the ratio seen at the switch (what 60 cost over 30) fits under kResumeMs,
+// not before `hold` game frames have passed (8 s, doubling up to 60 s when 60 fails again soon after).
+struct Fps60Auto {
+    bool shed = false, started = false;
+    std::chrono::steady_clock::time_point last{};
+    std::uint64_t last_idle = 0;
+    double work = 0.0;            // average work per game frame (ms) in the current mode
+    unsigned frames = 0;          // game frames measured in the current mode
+    unsigned skip = 1;            // the first frame after a switch mixes both modes: not counted
+    double work60 = 0.0;          // the work at 60 when the extra draw was dropped
+    double ratio = 1.7;           // work at 60 / work at 30
+    unsigned hold = 0, backoff = 240, since_resume = 1u << 30;
+} g_auto;
+constexpr double kShedMs = 31.0, kResumeMs = 27.0;
+bool fps60_auto_allows_60() {
+    Fps60Auto &g = g_auto;
+    static const bool env_on = [] { const char *e = std::getenv("ALJIBAXC_FPS60_AUTO"); return e && *e == '1'; }();
+    if (!env_on || settings().framerate != 60) { g = Fps60Auto{}; return true; }
+    const auto now = std::chrono::steady_clock::now();
+    const std::uint64_t idle = kernel().idle_us();
+    if (g.started) {
+        const double period = std::chrono::duration<double, std::milli>(now - g.last).count();
+        const double work = std::max(0.0, period - double(idle - g.last_idle) / 1000.0);
+        if (period > 8.0 && period < 150.0) {                       // loads and pauses are not gameplay
+            if (g.skip) --g.skip;
+            else { g.work = g.frames == 0u ? work : g.work * 0.85 + work * 0.15; ++g.frames; }
+        }
+    }
+    g.started = true; g.last = now; g.last_idle = idle;
+    if (!g.shed) {
+        if (g.since_resume < (1u << 30)) ++g.since_resume;
+        if (g.frames >= 12u && g.work > kShedMs) {
+            std::fprintf(stderr, "[fps60-auto] 60 fps does not fit (%.1f ms of work in a 33.3 ms game frame): the extra draw is dropped, the game runs at 30 fps and full speed\n", g.work);
+            if (g.since_resume < 300u) g.backoff = std::min(g.backoff * 2u, 1800u);
+            else if (g.since_resume >= 900u) g.backoff = 240u;
+            g.work60 = g.work; g.shed = true; g.hold = g.backoff; g.frames = 0; g.work = 0.0; g.skip = 1;
+        }
+    } else {
+        if (g.hold) --g.hold;
+        if (g.frames >= 12u && g.work > 1.0) {
+            g.ratio = std::clamp(g.work60 / g.work, 1.2, 2.6);
+            if (!g.hold && g.work * g.ratio < kResumeMs) {
+                std::fprintf(stderr, "[fps60-auto] back to 60 fps (work at 30: %.1f ms, about %.1f ms at 60)\n", g.work, g.work * g.ratio);
+                g.shed = false; g.since_resume = 0; g.frames = 0; g.work = 0.0; g.skip = 1;
+            }
+        }
+    }
+    return !g.shed;
+}
+
 void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
     // Tick animation: first the real list built again with the half-step poses; then H1 is
     // entered once more (RAM as the game left it) and runs that list.
@@ -3465,7 +3640,7 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         // Mode 1: the game draws an extra frame. Mode 0 (hybrid): frames with 3D are
         // interpolated by the renderer; pure-2D screens (menus) get the extra frame.
         const bool drew_3d = renderer_drew_3d_since_last_query();
-        g_frame_at_60 = settings().framerate == 60 && (settings().fps60_mode == 1 || !drew_3d);
+        g_frame_at_60 = settings().framerate == 60 && fps60_auto_allows_60() && (settings().fps60_mode == 1 || !drew_3d);
         for (int v = 0; v < 4; v++)
             for (int k = 0; k < 3; k++) {
                 g_cam_prev2[v][k] = g_cam_prev[v][k];
@@ -3593,11 +3768,12 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         g_2d_extra = list_2d(rt, list);                            // as it will be drawn
         if (!g_hold_cut) { g_draws_extra = list_draws(rt, list); g_draws_extra_v = kernel().vcount(); }
     }
-    std::vector<std::uint8_t> keep(0x40000);
+    static std::vector<std::uint8_t> keep;                         // reused every frame (see the tick-animation redraw)
+    keep.resize(0x40000);
     rt.memory().copy_out(list, std::span<std::uint8_t>(keep.data(), keep.size()));
     static const bool keep_refs = [] { const char *e = std::getenv("ALJIBAXC_FPS60_KEEP_REFS"); return !e || std::string(e) != "0"; }();
     std::vector<Range> refs;
-    std::vector<std::uint8_t> ref_bytes;
+    static std::vector<std::uint8_t> ref_bytes;                    // reused every frame; only read for the ranges in `refs`
     if (keep_refs) {
         refs = list_reads(rt, list, list, list + 0x40000u);
         std::sort(refs.begin(), refs.end(), [](const Range &a, const Range &b) { return a.lo < b.lo; });
@@ -4430,6 +4606,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     g_new_shot = cut_in_tick1 && !cut_in_tick2;
     place_stopwatch(rt);
     place_item_cross(rt);
+    place_item_notes(rt);
     for (const CamFollower &f : g_cam_followers) jstore_f(rt, f.at, f.value + g_cam_drawn_step[f.axis]);
     if (g_hold_cut || g_after_cut_frame) g_cut_v = kernel().vcount();
     if (cut_in_tick2) {                                       // every camera vector back to tick 1's
@@ -4477,6 +4654,8 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         static const bool tick2_movers = fix_on("ALJIBAXC_FPS60_TICK2_MOVERS");
         g_tick2_places.clear();
         g_held_places.clear(); g_held_actors.clear();
+        std::uint32_t phoenix_held = 0;
+        const std::uint32_t phoenix = phoenix_actor(rt, phoenix_held);
         if (reanim && actor_pos)
             for (const std::uint32_t a : all) {
                 auto it = g_pos.find(a);
@@ -4495,7 +4674,9 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                     const std::uint32_t model = m.load32(a + 0x40);
                     if (model != h.model) { h.model = model; h.tick2_moves = false; }
                     if (!same) h.tick2_moves = true;
-                    if (h.tick2_moves) {
+                    const bool flight = a == phoenix && h.tick2_moves;   // its path waits for tick 1: carried on whatever tick 2 did
+                    if (flight) same = true;
+                    if (h.tick2_moves && !flight) {
                         std::array<std::uint32_t, 3> p;
                         for (int k = 0; k < 3; k++) p[std::size_t(k)] = (std::bit_cast<std::uint32_t>(cur[k]) >> 8) & 0xFFFFFFu;
                         g_tick2_places.push_back(p);
@@ -4510,6 +4691,10 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 // made the shake twice as wide. Starting to move (no step before) is.
                 if (h.frames >= 3 && e2 > 0.0f && dot < 0.5f * std::sqrt(d2 * e2)) continue;
                 for (int k = 0; k < 3; k++) jstore_f(rt, a + 0x90 + std::uint32_t(k) * 4, h.now[k] + (h.now[k] - h.prev[k]) * 0.5f);
+                if (a == phoenix) {                                // see phoenix_actor
+                    for (std::uint32_t k = 0; k < 3u; k++) jstore_f(rt, a + 0x10 + k * 4, load_f(rt, a + 0x10 + k * 4) + load_f(rt, a + 0x90 + k * 4) - cur[k]);
+                    scenes::acted(scenes::kPhoenixExit, kernel().vcount());
+                }
                 ++placed;
                 if (ftf) ft_actor(rt, 'p', a, true);
                 const std::uint32_t model = m.load32(a + 0x40);
@@ -4517,15 +4702,27 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 if (flags & 0x40u) { if (model && m.contains(model, 0x60u)) calls->push_back({kLibWorld, {model, a + 0x60, 0, 0}}); }
                 else calls->push_back({kActFn38BD0, {a, 0, 0, 0}});
             }
+        // The Phoenix takes hold of Maria in tick 2 (report_020 b184): attached now, she would be
+        // drawn at the height she hangs from, 121 units up, still standing: the pose that goes
+        // with it comes with the next real frame. For that picture she hangs from nothing (her
+        // own re-animation follows the parent, +0x48, too) and stays in her place.
+        // ALJIBAXC_FPS60_PHOENIX_LIFT=0: not.
+        static std::uint32_t lifted = 0, lifted_by = 0;            // who hung from it in the last extra frame
+        std::uint32_t hangs = 0;
         if (reanim && actor_pos && !calls->empty())
             for (const std::uint32_t a : all) {
                 if (!m.contains(a, 0x240u)) continue;
                 const std::uint32_t flags = m.load32(a + 0x130), parent = m.load32(a + 0x48);
                 if ((flags & 1u) == 0u || (flags & 0x40u) || parent == 0u || !m.contains(parent, 0x240u)) continue;
+                if (parent == phoenix_held) {
+                    hangs = a;
+                    if (lifted != a || lifted_by != parent) { jstore32(m, a + 0x48, 0u); scenes::acted(scenes::kPhoenixLift, kernel().vcount()); if (ftf) ft("  t %08X just taken by the Phoenix: left in place\n", a); continue; }
+                }
                 attached_calls->push_back({kActFn38BD0, {a, 0, 0, 0}});
                 ++attached;
                 if (ftf) ft("  t %08X on %08X\n", a, parent);
             }
+        lifted = hangs; lifted_by = hangs ? phoenix_held : 0u;
         g_known_actors = all;
         g_parent_models.clear();                                   // models with an actor attached (see the nodes kept as tick 2)
         for (const std::uint32_t a : all) {
@@ -4600,12 +4797,18 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     // Actors not re-posed (posed by other code: Richter's cape in the cart cutscene,
     // a dying enemy): all their nodes are extrapolated from their last two real
     // frames. ALJIBAXC_FPS60_EXTRAPOLATE=0: they keep the real frame's pose.
+    const std::vector<std::uint32_t> shells = turtle_shells(rt);
+    for (const std::uint32_t model : shells) {
+        checks->push_back({kLibBones, {model, 0, 0, 0}});
+        scenes::acted(scenes::kTurtleShell, kernel().vcount());
+    }
     if (code_bones && reanim)
         for (const std::uint32_t a : g_known_actors) {
             auto &m = rt.memory();
             if (!m.contains(a, 0x240u) || (m.load32(a + 0x130) & 1u) == 0u) continue;
             const std::uint32_t model = m.load32(a + 0x40);
             if (std::any_of(tick_models.begin(), tick_models.end(), [&](std::uint32_t x) { return x == model; })) continue;  // tick_anim's
+            if (std::find(shells.begin(), shells.end(), model) != shells.end()) continue;                                    // turtle_shells'
             if (!model || std::any_of(snaps->begin(), snaps->end(), [&](const NodeSnap &n) { return n.model == model; })) continue;
             const std::size_t first = snaps->size();
             snapshot_nodes(rt, model, *snaps);
@@ -6525,4 +6728,5 @@ bool install_fps60(psprecomp::Runtime &rt) {
     return true;
 }
 bool fps60_extra_frames_active() { return g_frame_at_60; }
+bool fps60_auto_shedding() { return g_auto.shed; }
 }  // namespace aljibaxc

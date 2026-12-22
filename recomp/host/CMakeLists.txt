@@ -11,6 +11,18 @@ if(NOT EXISTS "${PSPRECOMP_DIR}/include/psprecomp/runtime.hpp")
   message(FATAL_ERROR "Set PSPRECOMP_DIR to a PSPRecomp checkout")
 endif()
 
+# Production fast paths of the generated code (PSPRecomp's own options of these names,
+# which this file does not read, as it compiles the framework itself): no per-store
+# write-watch test in the AOT stores (guest_memory.hpp), no chain-observer or dispatch
+# counter branches in chained calls (runtime.hpp). Off by default: with it on, the
+# ALJIBAXC_TRACE_WRITE_* diagnostics (write_watch.cpp) do nothing. Defined for every
+# target, so no two units see the framework headers differently. Every AOT unit rebuilds.
+option(ALJIBAXC_AOT_PRODUCTION "Compile out the AOT write-watch test and chain diagnostics" OFF)
+if(ALJIBAXC_AOT_PRODUCTION)
+  add_compile_definitions(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH=1 PSPRECOMP_AOT_PRODUCTION_FASTPATHS=1)
+  message(STATUS "AljibaXC: AOT production fast paths on (no write-watch/chain diagnostics)")
+endif()
+
 set(FRAMEWORK decoder deflate elf32 guest_memory interpreter nid_registry runtime sha256)
 list(TRANSFORM FRAMEWORK PREPEND "${PSPRECOMP_DIR}/src/")
 list(TRANSFORM FRAMEWORK APPEND ".cpp")
@@ -25,6 +37,55 @@ if(ANDROID)
   set_target_properties(AljibaXC PROPERTIES OUTPUT_NAME main)
   target_compile_definitions(AljibaXC PRIVATE ALJIBAXC_ANDROID_APP=1)
   target_link_libraries(AljibaXC PRIVATE android log mediandk)   # mediandk: FFmpeg's MediaCodec support (libavcodec)
+  # AljibaXC (docs/OPTIMIZATION_PLAN.md, L2.1): calls between our own functions go straight to them
+  # instead of through the PLT (@plt was 3.4% of the game thread on the Galaxy A51). Host sources are
+  # compiled with hidden visibility and the library binds its own functions at link time
+  # (-Bsymbolic-functions; this also covers the generated AOT units without recompiling them).
+  # What Android looks up by name stays exported: SDL_main (SDL_DECLSPEC) and the JNI entry points
+  # (JNIEXPORT). Cost: the watchdog backtrace shows library+offset without our function names.
+  # -DALJIBAXC_ANDROID_DIRECT_CALLS=OFF builds as before.
+  option(ALJIBAXC_ANDROID_DIRECT_CALLS "Android: hidden visibility and -Bsymbolic-functions for libmain.so" ON)
+  if(ALJIBAXC_ANDROID_DIRECT_CALLS)
+    target_compile_options(AljibaXC PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
+    target_link_options(AljibaXC PRIVATE -Wl,-Bsymbolic-functions)
+  endif()
+  # AljibaXC (docs/OPTIMIZATION_PLAN.md, L2.2): ThinLTO over the host and PSPRecomp framework sources,
+  # so small functions in other files are inlined (GuestMemory::load32 was 2.1% of the game thread on the
+  # Galaxy A51 as an out-of-line call). The generated AOT units and the vcpkg libraries stay ordinary
+  # objects (each AOT unit already needs over 1 GB to compile).
+  # Measured on the A51 2026-12-21: no change (GE lists 2.52 us/draw either way, load32 still out of line), so it
+  # stays off by default; -DALJIBAXC_ANDROID_THINLTO_TRY=ON turns it on for experiments (e.g. with PGO).
+  option(ALJIBAXC_ANDROID_THINLTO_TRY "Android: ThinLTO for the host and framework sources of libmain.so" OFF)
+  if(ALJIBAXC_ANDROID_THINLTO_TRY)
+    target_compile_options(AljibaXC PRIVATE -flto=thin)
+    target_link_options(AljibaXC PRIVATE -flto=thin)
+  endif()
+  # AljibaXC (docs/OPTIMIZATION_PLAN.md, L2.3): profile-guided optimisation of the host and framework
+  # sources (not the AOT units). GENERATE builds the instrumented library (main.cpp writes
+  # aljibaxc-pgo-*.profraw in the app's folder); USE builds with the merged profile
+  # ALJIBAXC_ANDROID_PGO_DATA (llvm-profdata merge; tools/android_capture.ps1 -Test pgo -Phase fetch).
+  # recomp/android/build_android.ps1 -Pgo Generate|Use sets both; a build without -Pgo is OFF.
+  set(ALJIBAXC_ANDROID_PGO "OFF" CACHE STRING "Android PGO: OFF, GENERATE or USE")
+  set_property(CACHE ALJIBAXC_ANDROID_PGO PROPERTY STRINGS OFF GENERATE USE)
+  set(ALJIBAXC_ANDROID_PGO_DATA "" CACHE FILEPATH "Android PGO: the merged .profdata for USE")
+  if(ALJIBAXC_ANDROID_PGO STREQUAL "GENERATE")
+    target_compile_options(AljibaXC PRIVATE -fprofile-generate)
+    target_link_options(AljibaXC PRIVATE -fprofile-generate)
+    target_compile_definitions(AljibaXC PRIVATE ALJIBAXC_PGO_GENERATE=1)
+    message(STATUS "AljibaXC: PGO instrumented build (slow; for recording a profile only)")
+  elseif(ALJIBAXC_ANDROID_PGO STREQUAL "USE")
+    if(NOT EXISTS "${ALJIBAXC_ANDROID_PGO_DATA}")
+      message(FATAL_ERROR "ALJIBAXC_ANDROID_PGO=USE needs ALJIBAXC_ANDROID_PGO_DATA (a merged .profdata): '${ALJIBAXC_ANDROID_PGO_DATA}'")
+    endif()
+    # Functions changed since the profile was recorded are simply compiled without it.
+    target_compile_options(AljibaXC PRIVATE "-fprofile-use=${ALJIBAXC_ANDROID_PGO_DATA}"
+        -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing -Wno-backend-plugin)
+    target_link_options(AljibaXC PRIVATE "-fprofile-use=${ALJIBAXC_ANDROID_PGO_DATA}")
+    set_property(SOURCE ${ALJIBAXC_HOST_SOURCES} APPEND PROPERTY OBJECT_DEPENDS "${ALJIBAXC_ANDROID_PGO_DATA}")
+    message(STATUS "AljibaXC: PGO with ${ALJIBAXC_ANDROID_PGO_DATA}")
+  elseif(NOT ALJIBAXC_ANDROID_PGO STREQUAL "OFF")
+    message(FATAL_ERROR "ALJIBAXC_ANDROID_PGO must be OFF, GENERATE or USE")
+  endif()
 else()
   add_executable(AljibaXC ${ALJIBAXC_HOST_SOURCES})
 endif()

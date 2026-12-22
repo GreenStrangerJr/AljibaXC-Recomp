@@ -121,3 +121,75 @@ Why things are the way they are. Newest first; each with the alternative rejecte
   its ports are still not pinned.
 - **Licensing**: project GPL-2.0-or-later; ported Yakumo/PortableKit files and
   recompiler patches MIT (patches can go upstream).
+- **2026-12 Android sound device buffer has a floor** (1.02, unverified): `[audio]
+  android_audio_min_frames` (default 512): with `android_audio_frames` 0 the device
+  buffer is max(system burst, 512). 1.00's latency fix opened the device at the system
+  burst (often 192-256 frames); SDL's AAudio backend keeps two such buffers ahead, so
+  the mixing thread has ~8-11 ms; hypothesis: that is the crackle. 0 restores 1.01's
+  behaviour. Chosen as a compromise with the delay the 1.00 fix removed; to be tuned
+  by listening on the devices (512 / 1024 / 2048 matrix in PERFORMANCE.md).
+- **2026-12 GE list work is timed per list run, not per GE command** (1.02): the
+  statistics (`[perf]` GE lists, CSV render ms) read the clock in
+  `YakumoVideo::ge_command`, once per GE command word (thousands per frame): 3
+  `steady_clock::now()` reads each. (Figures below in fps are presents per second, repeats included, not the
+  game's own new frames: about 2x in new frames, see PERFORMANCE.md, "CORRECTION".) On a Galaxy A51 (Exynos 9611, EU, 1.01) every read
+  is a system call; simpleperf call graph in Stage 0's slow part: `steady_clock::now()`
+  62% of the game thread (`ge_command` 70.5%). First change (a counter read,
+  `cntvct_el0`, two per command): heavy parts 13-21 fps -> 35-57 fps, but the profile
+  still put 14.5% in `ge_command` itself and 14.6% in one kernel address entered from
+  it (1612 vs 1630 samples): that read also appears to trap on this device (inferred
+  from the matching sample counts; not isolated). Now `VideoBackend::ge_run_begin/
+  ge_run_end` (hle_av.cpp `ge_run_timed`, the two `ge_run` call sites) time a whole list
+  run: two `steady_clock` reads per run, none per command. Side effects: the list run's
+  own walking (about 1% of the thread) now counts as render, not guest, and the "GE
+  lists" ms are lower than 1.01's on slow clocks (compare fps, not that column).
+  Rejected: keeping a counter read per command (still ~29% on the A51); sampling every
+  Nth command (biases the figure for nothing gained). Not changed: the native menu's
+  RAM scan (`TexTarget::find_copies`: 12% with the trace timers on, 59 -> 3 runs of
+  "labels in save00" per session once frames got shorter, below 2% in clean profiles)
+  and the renderer (GPU ~17 ms/frame, not the limit).
+
+
+## 2026-12: the 60 fps extra draw's RAM snapshot learns its dirty pages (Android)
+
+Decision: `CowSnapshot` saves the pages written in the last 8 snapshots at `begin()` (plain copy, left writable) and
+write-protects only the rest; `restore()` skips pre-saved pages that did not change (memcmp). Why: on a Galaxy A51
+a first-write fault costs a SIGSEGV round trip and the same ~100+ pages fault every extra draw (profile: `store32`,
+`sigreturn`, `memcpy`, kernel). Correctness is unchanged (every page the draw may write is saved before it runs,
+unknown pages still fault); a failed `mprotect` falls back to the full copy. Default on for Android, off elsewhere
+(ALJIBAXC_COW_LEARN=1 turns it on, =0 off) until replay-checked on Windows/Linux. Rejected: userfaultfd write
+protect (kernel 4.14 on the A51), soft-dirty bits (not readable on Android), a smaller protected range (the draw's
+write set is not known statically), skipping the snapshot (the extra draw must have no side effects).
+Verification: syntax-checked x86 and arm64; not built, not run.
+
+
+## 2026-12: automatic 30 fps when 60 does not fit: REJECTED as a default (test aid only)
+
+The maintainer's ruling: the project is about 60 fps, the game is never switched to 30 for the player. What remains is an
+env-only test aid (ALJIBAXC_FPS60_AUTO=1, test `auto-on`); the settings key and the Android default were removed. The
+text below describes the aid; the real answer is to cut the CPU work per game frame under 33 ms.
+
+(Original entry:)
+
+Problem: where the 60 fps work (2 ticks + 2 draws + snapshot + two lists) exceeds 33 ms a game frame, the game, which
+waits for the vblank, slips to 3+ vblanks: the screen shows 40 flips/s but the game runs at 20 game fps, in slow
+motion (Galaxy A51, Stage 0: ~43 ms). 30 fps mode would run at full speed. Decision: `hook_h1` asks
+`fps60_auto_allows_60()` each game frame; the work per game frame (H1 to H1 minus the kernel's idle time, EMA over
+~7 frames, loads/pauses >150 ms ignored) above 31 ms for 12+ frames drops the extra draw; 60 returns when the work
+measured at 30 times the 60/30 ratio seen at the switch is under 27 ms and at least 8 s have passed (doubling to
+60 s if 60 fails again within 10 s). Settings `fps60_auto` (Android default 1, else 0) or env ALJIBAXC_FPS60_AUTO=0/1.
+Log lines `[fps60-auto]`; the `[perf]` line shows "60 fps dropped to 30 (auto)". Rejected: a fixed per-device
+choice (A51 vs RG556 vs Odin differ, scenes differ), blindly lowering the resolution (res1 did not help: not GPU
+bound), cutting the extra draw's lists (fidelity), keeping 60 always (slow motion is worse than 30 fps).
+Risk: 30<->60 switches between game frames (the retired hybrid mode did this per frame; the hold-present state
+resolves by flips or 4 vblanks). Not yet run: whether 30 fps in Stage 0's heavy part reaches full speed (work at 30 is
+unmeasured), whether switching is visible/harmful. Windows/Linux default off, unverified. Syntax-checked only.
+
+## 2026-12-22 Text language: chosen in OPTIONS, applied by a restart of BOOT.BIN
+LANGUAGE > TEXT (settings `language`, European disc only) sets the system language the games see. Not switched live: the
+game reads it once and keeps textures and texts loaded from then on, so a live switch would mean reloading them behind some
+50 readers. Instead, on leaving OPTIONS with another choice, the game's own autosave is made to run (one byte of the save's
+copy changed), and once the host has written a save, BOOT.BIN is started again the way the extras return (window kept on
+the desktop, title menu, no logos). No save written: no restart, the language comes with the next start. After SAVE FILE's
+import or erase: restart without saving, so the old save does not come back. No new AOT hooks. `--language` still wins for
+tests until the menu changes it; RESTORE DEFAULTS keeps the language. "FRANCAIS": the menu font has no C with a cedilla.

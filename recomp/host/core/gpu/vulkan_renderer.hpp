@@ -110,6 +110,12 @@ public:
     // real time, to make those due before `wake`, sleeping up to each.
     void present_due();
     void present_until(std::chrono::steady_clock::time_point wake);
+    // AljibaXC: whether a present with nothing new (no display list ran since the last one)
+    // must still be made: an overlay or menu is drawn over the picture, the window or its
+    // surface changed, or the last picture went out more than 250 ms ago (so the window
+    // follows its size and turn within that). The host skips the other repeats on Android
+    // (YakumoVideo::present): each cost ~7 ms of the game thread on a Galaxy A51.
+    [[nodiscard]] bool repeat_present_needed() const;
     // Drops the presents scheduled, as the game pauses.
     void pause_interpolation();
     // A load running faster than real time (kernel/fast_loading.hpp) flips
@@ -224,6 +230,31 @@ public:
 
     [[nodiscard]] std::uint64_t frames_presented() const noexcept;
     [[nodiscard]] std::uint64_t draws_submitted() const noexcept;
+
+    // AljibaXC: the render worker (ALJIBAXC_RENDER_THREAD=1, docs/RENDER_WORKER.md), counted since the
+    // start: draws handed to it, draws it could not take (they drain it and record on the game thread),
+    // times the game thread waited for it to finish and for how long, times the ring was full, and the most
+    // draws it was ever behind by. All zero while it is off.
+    struct WorkerStats {
+        std::uint64_t queued{};
+        std::uint64_t inline_target{};   // sampled a render target
+        std::uint64_t inline_other{};    // raw vertices, replay, no async uploads, a texture pack ...
+        std::uint64_t drains{};
+        std::uint64_t full_waits{};
+        std::uint64_t high_water{};
+        double drain_ms{};
+    };
+    [[nodiscard]] WorkerStats worker_stats() const noexcept;
+
+    // AljibaXC (docs/RENDER_PLAN.md, slice B2): draws that reused the state cached from the draw before (hits), had to
+    // compute it (misses), could not use the cache (ineligible), and check-mode differences (ALJIBAXC_CHECK_STATE_CACHE=1).
+    struct StateCacheStats {
+        std::uint64_t hits{};
+        std::uint64_t misses{};
+        std::uint64_t ineligible{};
+        std::uint64_t failures{};
+    };
+    [[nodiscard]] StateCacheStats state_cache_stats() const noexcept;
 
 private:
     struct Impl;

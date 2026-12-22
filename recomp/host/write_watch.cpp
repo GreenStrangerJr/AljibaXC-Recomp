@@ -223,6 +223,10 @@ void install_write_watch(psprecomp::Runtime &rt) {
     const char *tex = std::getenv("ALJIBAXC_TRACE_WRITE_TEX");
     g_scythe_uploads = std::getenv("ALJIBAXC_TRACE_SCYTHE_UPLOAD") != nullptr;
     if (!range && !tex && !g_scythe_uploads) return;
+#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH) || defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)
+    std::fputs("[watch] not available: this build has the AOT production fast paths (ALJIBAXC_AOT_PRODUCTION)\n", stderr);
+    return;
+#endif
     g_rt = &rt;
     if (range) {
         unsigned lo = 0, hi = 0;

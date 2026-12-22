@@ -11,10 +11,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <map>
+#include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 namespace aljibaxc::core::gpu {
@@ -677,8 +681,121 @@ std::uint32_t decode_vertices(const GuestMemory &memory, std::uint32_t address, 
     return stride;
 }
 
+
+// AljibaXC: see GeState::kDirtyTable in ge_state.hpp. Built from the cases of handle_command(): every command
+// that case writes a state field of is listed under the group of DrawCall fields that holds a copy of it.
+const std::array<std::uint8_t, 256> GeState::kDirtyTable = [] {
+    std::array<std::uint8_t, 256> table{};
+    const auto set = [&](std::uint32_t first, std::uint32_t last, std::uint32_t groups) {
+        for (std::uint32_t c = first; c <= last; ++c) table[c] = static_cast<std::uint8_t>(table[c] | groups);
+    };
+    // Texture: enable, addresses, size, format, CLUT, filter, wrap, function, scale and offset.
+    for (const std::uint32_t c : std::initializer_list<std::uint32_t>{kTextureMapEnable, kTextureAddress0, kTextureBufferWidth0, kTextureSize0, kTextureFormat,
+             kTextureMode, kClutAddress, kClutAddressUpper, kLoadClut, kClutFormat, kTextureFilter, kTextureWrap,
+             kTextureFunction, kTexScaleU, kTexScaleV, kTexOffsetU, kTexOffsetV})
+        set(c, c, kDirtyTexture);
+    set(kWorldMatrixNumber, kWorldMatrixData, kDirtyWorld);
+    set(kViewMatrixNumber, kViewMatrixData, kDirtyView);
+    set(kProjMatrixNumber, kProjMatrixData, kDirtyProjection);
+    set(kTexGenMatrixNumber, kTexGenMatrixData, kDirtyTextureMatrix);
+    // Lighting, material and fog: the enables, the material run (0x51..0x5E), the light type words, and every
+    // per-light value up to the last light colour (0x63..0x9A).
+    for (const std::uint32_t c : std::initializer_list<std::uint32_t>{kLightingEnable, kFogEnable, kFogEnd, kFogScale, kFogColor, kReverseNormal,
+             kMaterialUpdate, kMaterialEmissive, kMaterialAmbient, kMaterialDiffuse, kMaterialSpecular, kMaterialAlpha,
+             kMaterialSpecularPower, kAmbientColor, kAmbientAlpha, kLightMode})
+        set(c, c, kDirtyLighting);
+    set(kLightEnable0, kLightEnable0 + 3u, kDirtyLighting);
+    set(kLightType0, kLightType0 + 3u, kDirtyLighting);
+    set(kLightPosition0, kLightColorEnd, kDirtyLighting);
+    // The rest of the state a DrawCall holds: culling, blend, depth, alpha, stencil, colour test, the logic op
+    // (0x28 enable, 0xE6 operation: DrawCall::color_kept), viewport and scissor, targets, clear mode.
+    for (const std::uint32_t c : std::initializer_list<std::uint32_t>{kCullFaceEnable, kCull, kAlphaBlendEnable, 0x24u, 0xDCu, 0xDDu, 0x27u, 0xD8u, 0xD9u,
+             0xDAu, kAlphaTestEnable, kDepthTestEnable, kDepthWriteDisable, kDepthTest, kMinZ, kMaxZ, kAlphaTest,
+             kBlendMode, kBlendFixedA, kBlendFixedB, kFrameBufferPointer, kFrameBufferWidth, kDepthBufferPointer,
+             kDepthBufferWidth, kFrameBufferPixelFormat, kClearMode, kScissor1, kScissor2, kOffsetX, kOffsetY, 0x28u,
+             0xE6u})
+        set(c, c, kDirtyMisc);
+    set(kViewportXScale, kViewportZCenter, kDirtyMisc);
+    // Not listed, so they change no DrawCall field: vertex and index addresses, BASE, vertex type, OFFSET_ADDR,
+    // ORIGIN, morph weights (0x2C..0x33), bone matrices, block transfers, NOP, texture flush, and the commands
+    // handle_command() does not know.
+    return table;
+}();
+
+void GeState::refresh_call_state(DrawCall &call) {
+    const std::uint32_t groups = dirty_;
+    dirty_ = 0u;
+    if ((groups & kDirtyTexture) != 0u) call.texture = texture_;
+    if ((groups & kDirtyWorld) != 0u) call.world = world_;
+    if ((groups & kDirtyView) != 0u) call.view = view_;
+    if ((groups & kDirtyProjection) != 0u) call.projection = projection_;
+    if ((groups & kDirtyTextureMatrix) != 0u) call.texture_matrix = texture_matrix_;
+    if ((groups & kDirtyLighting) != 0u) {
+        call.lighting_enabled = lighting_enabled_;
+        call.material_color = material_color_;
+        call.lighting = lighting_;
+        call.fog = fog_;
+        call.environment_version = environment_version_;
+        call.material_version = material_version_;
+    }
+    if ((groups & kDirtyMisc) != 0u) {
+        call.target = target_;
+        call.blend = blend_;
+        call.depth = depth_;
+        call.alpha_test = alpha_test_;
+        call.color_test = color_test_;   // AljibaXC
+        call.stencil = stencil_;   // AljibaXC
+        // AljibaXC: LOGICOPENABLE (0x28) with the NOOP operation (5 in 0xE6): the draw
+        // leaves the colour as it was (depth is still written). The Stage 7 bridge draws
+        // a second moon like this; drawn normally it showed (report_025).
+        call.color_kept = (registers_[0x28] & 1u) != 0u && (registers_[0xE6] & 0xFu) == 5u;
+        call.viewport = viewport_;
+        call.culling_enabled = culling_enabled_;
+        call.cull_clockwise = cull_clockwise_;
+        call.clear_mode = clear_mode_;
+        call.clear_flags = clear_flags_;
+    }
+    call.state_serial = ++state_serial_;
+    ++state_copies_;
+}
+
+// ALJIBAXC_CHECK_GE_STATE=1: every state field of the DrawCall against the live state, byte for byte.
+void GeState::check_call_state(const DrawCall &call) {
+    static std::uint32_t reported = 0u;
+    const auto same = [](const auto &a, const auto &b) {
+        static_assert(std::is_trivially_copyable_v<std::remove_cvref_t<decltype(a)>>);
+        return std::memcmp(&a, &b, sizeof(a)) == 0;
+    };
+    const bool kept = (registers_[0x28] & 1u) != 0u && (registers_[0xE6] & 0xFu) == 5u;
+    const struct { const char *name; bool ok; } fields[] = {
+        {"texture", same(call.texture, texture_)}, {"world", same(call.world, world_)},
+        {"view", same(call.view, view_)}, {"projection", same(call.projection, projection_)},
+        {"texture_matrix", same(call.texture_matrix, texture_matrix_)},
+        {"lighting", same(call.lighting, lighting_)}, {"fog", same(call.fog, fog_)},
+        {"lighting_enabled", call.lighting_enabled == lighting_enabled_},
+        {"material_color", call.material_color == material_color_},
+        {"environment_version", call.environment_version == environment_version_},
+        {"material_version", call.material_version == material_version_},
+        {"target", same(call.target, target_)}, {"blend", same(call.blend, blend_)},
+        {"depth", same(call.depth, depth_)}, {"alpha_test", same(call.alpha_test, alpha_test_)},
+        {"color_test", same(call.color_test, color_test_)}, {"stencil", same(call.stencil, stencil_)},
+        {"color_kept", call.color_kept == kept}, {"viewport", same(call.viewport, viewport_)},
+        {"culling_enabled", call.culling_enabled == culling_enabled_},
+        {"cull_clockwise", call.cull_clockwise == cull_clockwise_},
+        {"clear_mode", call.clear_mode == clear_mode_}, {"clear_flags", call.clear_flags == clear_flags_},
+    };
+    for (const auto &field : fields) {
+        if (field.ok) continue;
+        ++state_check_failures_;
+        if (reported++ < 20u)
+            std::cout << "[ge-state-check] draw " << draw_count_ << " (command 0x" << std::hex << command_pc_ << std::dec
+                      << "): DrawCall." << field.name << " differs from the live state\n";
+    }
+}
+
 void GeState::handle_command(const GuestMemory &memory, std::uint32_t command, std::uint32_t data) {
     registers_[command] = data;
+    dirty_ |= kDirtyTable[command & 0xFFu];   // AljibaXC: which of the DrawCall's state fields to refresh
     // Which of 0x53..0x5C actually carries the colour the guest sets is worth
     // reading off the game rather than recalling: ALJIBAXC_TRACE_MATERIAL reports
     // every distinct value each of them is given.
@@ -1239,6 +1356,94 @@ void GeState::trace_unhandled(std::uint32_t command, std::uint32_t data) {
     std::cout << "[fbtex] unhandled GE command 0x" << std::hex << command << " data=0x" << data << std::dec << "\n";
 }
 
+// AljibaXC: geometry reuse statistics (ALJIBAXC_GE_REUSE_STATS=1; see ge_state.hpp). A draw's
+// key is everything its decoded vertices depend on: address, vertex type, count, the vertex
+// bytes, and the bones (skinned) or morph weights (morphed) it is decoded with.
+namespace {
+bool reuse_stats_on() {
+    static const bool on = std::getenv("ALJIBAXC_GE_REUSE_STATS") != nullptr;
+    return on;
+}
+struct ReuseStats {
+    std::unordered_map<std::uint64_t, std::uint32_t> seen;   // key -> the last frame it was drawn in
+    std::uint32_t frame = 1;
+    unsigned frames = 0;
+    std::uint64_t draws = 0, hit_draws = 0, verts = 0, hit_verts = 0;
+    std::uint64_t cpu_verts = 0, cpu_hit_verts = 0;          // decoded on the CPU (not the raw-vertex path)
+    std::uint64_t skinned_verts = 0, skinned_hit_verts = 0;
+    std::uint64_t same_frame_verts = 0;                      // repeats inside the same frame
+};
+ReuseStats &reuse_stats() {
+    static ReuseStats s;
+    return s;
+}
+std::uint64_t reuse_mix(std::uint64_t h, std::uint64_t v) {
+    h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    h *= 0xBF58476D1CE4E5B9ull;
+    return h ^ (h >> 31);
+}
+std::uint64_t reuse_hash(std::uint64_t h, const void *data, std::size_t n) {
+    const auto *p = static_cast<const std::uint8_t *>(data);
+    std::size_t i = 0;
+    for (; i + 8u <= n; i += 8u) {
+        std::uint64_t v;
+        std::memcpy(&v, p + i, 8u);
+        h = reuse_mix(h, v);
+    }
+    std::uint64_t tail = 0;
+    std::memcpy(&tail, p + i, n - i);
+    return reuse_mix(h, tail ^ n);
+}
+void note_geometry(const GuestMemory &memory, std::uint32_t address, std::uint32_t vertex_type, std::uint32_t stride,
+                   std::uint32_t count, const float *bones, const std::array<float, 8> &morph, bool cpu_decoded) {
+    if (count == 0u || stride == 0u) return;
+    const std::uint8_t *bytes = memory.raw_pointer(address, static_cast<std::size_t>(stride) * count);
+    if (bytes == nullptr) return;
+    std::uint64_t key = reuse_mix(reuse_mix(reuse_mix(0x5EEDull, address), vertex_type), count);
+    key = reuse_hash(key, bytes, static_cast<std::size_t>(stride) * count);
+    const bool skinned = ((vertex_type >> 9u) & 3u) != 0u;
+    if (skinned) key = reuse_hash(key, bones, sizeof(float) * 12u * (((vertex_type >> 14u) & 7u) + 1u));
+    if (((vertex_type >> 18u) & 7u) != 0u) key = reuse_hash(key, morph.data(), sizeof(float) * morph.size());
+    ReuseStats &s = reuse_stats();
+    auto [it, fresh] = s.seen.try_emplace(key, s.frame);
+    const bool hit = !fresh && s.frame - it->second <= 2u;
+    if (!fresh && it->second == s.frame) s.same_frame_verts += count;
+    it->second = s.frame;
+    ++s.draws;
+    s.verts += count;
+    if (cpu_decoded) s.cpu_verts += count;
+    if (skinned) s.skinned_verts += count;
+    if (hit) {
+        ++s.hit_draws;
+        s.hit_verts += count;
+        if (cpu_decoded) s.cpu_hit_verts += count;
+        if (skinned) s.skinned_hit_verts += count;
+    }
+}
+}  // namespace
+
+void geometry_reuse_next_frame() {
+    if (!reuse_stats_on()) return;
+    ReuseStats &s = reuse_stats();
+    if (s.frame == 1u) std::fputs("[reuse] counter on\n", stderr);
+    ++s.frame;
+    if (++s.frames < 120u) return;
+    const double f = double(s.frames);
+    auto pct = [](std::uint64_t a, std::uint64_t b) { return b ? 100.0 * double(a) / double(b) : 0.0; };
+    std::fprintf(stderr,
+                 "[reuse] %u frames: %.0f draws, %.0f vertices per frame | same geometry as in the last 2 frames: "
+                 "%.1f%% of draws, %.1f%% of vertices | CPU-decoded %.0f vertices/frame, %.1f%% reusable | skinned %.0f "
+                 "vertices/frame, %.1f%% reusable | repeats within a frame %.1f%% of vertices\n",
+                 s.frames, double(s.draws) / f, double(s.verts) / f, pct(s.hit_draws, s.draws), pct(s.hit_verts, s.verts),
+                 double(s.cpu_verts) / f, pct(s.cpu_hit_verts, s.cpu_verts), double(s.skinned_verts) / f,
+                 pct(s.skinned_hit_verts, s.skinned_verts), pct(s.same_frame_verts, s.verts));
+    const std::uint32_t now = s.frame;
+    std::erase_if(s.seen, [now](const auto &entry) { return now - entry.second > 2u; });
+    s.frames = 0;
+    s.draws = s.hit_draws = s.verts = s.hit_verts = s.cpu_verts = s.cpu_hit_verts = 0;
+    s.skinned_verts = s.skinned_hit_verts = s.same_frame_verts = 0;
+}
+
 void GeState::draw_primitive(const GuestMemory &memory, std::uint32_t data) {
     g_morph_weights = morph_weights_;   // AljibaXC: for decode_vertices
     const std::uint32_t count = data & 0xFFFFu;
@@ -1253,39 +1458,20 @@ void GeState::draw_primitive(const GuestMemory &memory, std::uint32_t data) {
     call.indices.clear();
     call.primitive = primitive;
     call.through = (vertex_type_ & (1u << 23u)) != 0u;
-    call.texture = texture_;
-    call.target = target_;
-    call.blend = blend_;
-    call.depth = depth_;
-    call.alpha_test = alpha_test_;
-    call.color_test = color_test_;
-    call.stencil = stencil_;   // AljibaXC
-    // AljibaXC: LOGICOPENABLE (0x28) with the NOOP operation (5 in 0xE6): the draw
-    // leaves the colour as it was (depth is still written). The Stage 7 bridge draws
-    // a second moon like this; drawn normally it showed (report_025).
-    call.color_kept = (registers_[0x28] & 1u) != 0u && (registers_[0xE6] & 0xFu) == 5u;
-    call.viewport = viewport_;
-    call.culling_enabled = culling_enabled_;
-    call.cull_clockwise = cull_clockwise_;
-    call.clear_mode = clear_mode_;
-    call.clear_flags = clear_flags_;
+    // AljibaXC: the state fields of the DrawCall are refreshed only for the groups a command changed since
+    // the last draw (refresh_call_state); the rest of call_ still holds them from then.
+    static const bool copy_all = std::getenv("ALJIBAXC_GE_STATE_COPY_ALL") != nullptr;
+    static const bool check_state = std::getenv("ALJIBAXC_CHECK_GE_STATE") != nullptr;
+    if (copy_all) dirty_ = kDirtyAll;
+    if (dirty_ != 0u) refresh_call_state(call);
+    if (check_state) check_call_state(call);
     call.vertex_type = vertex_type_;
     call.vertex_address = vertex_address_;
     call.index_address = index_type != 0u ? index_address_ : 0u;
     call.primitive_count = count;
     call.command_address = command_pc_;
     call.call_return = call_stack_.empty() ? 0u : call_stack_.back();
-    call.material_color = material_color_;
-    call.lighting_enabled = lighting_enabled_;
     call.has_vertex_color = ((vertex_type_ >> 2u) & 7u) != 0u;
-    call.lighting = lighting_;
-    call.fog = fog_;
-    call.environment_version = environment_version_;
-    call.material_version = material_version_;
-    call.world = world_;
-    call.view = view_;
-    call.projection = projection_;
-    call.texture_matrix = texture_matrix_;
 
     // ALJIBAXC_TRACE_RENDER: from here to the decoded vertices is "decode".
     const bool split = perf::split_enabled();
@@ -1365,6 +1551,9 @@ void GeState::draw_primitive(const GuestMemory &memory, std::uint32_t data) {
             stride = probe;
         }
     }
+    if (reuse_stats_on())
+        note_geometry(memory, first_address, vertex_type_, probe, vertex_count, bones, morph_weights_,
+                      call.raw_vertices == nullptr || raw_also_decoded_);
     if (call.raw_vertices == nullptr || raw_also_decoded_) {
         bool gathered = false;
         if (call.raw_vertices == nullptr && index_type != 0u && vertex_count > count * 2u && vertex_count <= 65536u &&
@@ -1444,6 +1633,7 @@ std::uint32_t GeState::execute(const GuestMemory &memory, std::uint32_t pc, std:
         identity(view_);
         identity(projection_);
         identity(texture_matrix_);
+        dirty_ = kDirtyAll;
     }
 
     for (std::uint32_t steps = 0; steps < 2'000'000u; ++steps) {
@@ -1531,6 +1721,7 @@ void GeState::command(const GuestMemory &memory, std::uint32_t pc, std::uint32_t
         identity(view_);
         identity(projection_);
         identity(texture_matrix_);
+        dirty_ = kDirtyAll;
     }
     if (command == kViewMatrixNumber) view_matrix_source_ = pc;
     switch (command) {

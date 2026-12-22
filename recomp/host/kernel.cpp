@@ -389,6 +389,12 @@ void Kernel::raise_interrupt(std::uint32_t func, std::uint32_t a0, std::uint32_t
 // stayed cool. With it the system picks the clock (and cores) that just meet
 // the target. Resolved at run time: the APK still loads on Android 10-12.
 // ALJIBAXC_NO_PERF_HINT=1 turns it off.
+// AljibaXC (docs/OPTIMIZATION_PLAN.md, L1): the work is reported per new picture, summed over the
+// vblanks it took and divided by the vblanks a picture should take (1 at 60 fps, 2 at 30). Measured
+// per vblank, a picture that needs three vblanks was reported as three on-time frames, and the A51's
+// big cores stayed ~10% below their top clock in Stage 0's heavy part (hint off: ~5% faster per draw).
+// With no new picture for 4 vblanks (loading, a held picture, the software renderer) the average per
+// vblank is reported, as before. ALJIBAXC_PERF_HINT_PER_VBLANK=1: the old report, for comparison.
 namespace perf_hint {
 struct Manager; struct Session;
 using GetManager = Manager *(*)();
@@ -398,7 +404,10 @@ Session *g_session = nullptr;
 ReportActual g_report = nullptr;
 bool g_tried = false;
 std::uint64_t g_last_us = 0, g_last_idle_us = 0;
-void frame(std::uint64_t now_us, std::uint64_t idle_us) {
+std::uint64_t g_work_us = 0;      // work since the last new picture
+unsigned g_vblanks = 0;           // vblanks it covers
+bool g_per_vblank = false;
+void frame(std::uint64_t now_us, std::uint64_t idle_us, bool flipped, unsigned vblanks_per_picture) {
     if (!g_tried) {
         g_tried = true;
         if (std::getenv("ALJIBAXC_NO_PERF_HINT")) return;
@@ -409,8 +418,10 @@ void frame(std::uint64_t now_us, std::uint64_t idle_us) {
         Manager *m = get ? get() : nullptr;
         const std::int32_t tid = std::int32_t(gettid());
         g_session = (m && create && g_report) ? create(m, &tid, 1, 16683000) : nullptr;
-        std::fprintf(stderr, "[kernel] Android performance hint: %s\n",
-                     g_session ? "on (16.7 ms frames, the emulation thread)" : "not available");
+        g_per_vblank = std::getenv("ALJIBAXC_PERF_HINT_PER_VBLANK") != nullptr;
+        std::fprintf(stderr, "[kernel] Android performance hint: %s%s\n",
+                     g_session ? "on (16.7 ms frames, the emulation thread)" : "not available",
+                     g_session ? (g_per_vblank ? ", work per vblank" : ", work per new picture") : "");
         g_last_us = now_us; g_last_idle_us = idle_us;
         return;
     }
@@ -419,7 +430,18 @@ void frame(std::uint64_t now_us, std::uint64_t idle_us) {
     g_last_us = now_us; g_last_idle_us = idle_us;
     if (elapsed == 0 || elapsed > 1000000) return;                  // a pause (app in the background)
     const std::uint64_t work = elapsed > idle ? elapsed - idle : 1;
-    g_report(g_session, std::int64_t(work) * 1000);
+    if (g_per_vblank) { g_report(g_session, std::int64_t(work) * 1000); return; }
+    // The picture flipped at the previous vblank: its work is what was gathered up to there.
+    if (flipped && g_vblanks != 0) {
+        const std::uint64_t per = vblanks_per_picture != 0 ? vblanks_per_picture : 1;
+        g_report(g_session, std::int64_t(std::max<std::uint64_t>(1, g_work_us / per)) * 1000);
+        g_work_us = 0; g_vblanks = 0;
+    }
+    g_work_us += work; ++g_vblanks;
+    if (g_vblanks >= 4) {
+        g_report(g_session, std::int64_t(std::max<std::uint64_t>(1, g_work_us / g_vblanks)) * 1000);
+        g_work_us = 0; g_vblanks = 0;
+    }
 }
 }  // namespace perf_hint
 #endif
@@ -438,8 +460,9 @@ void Kernel::process_timers() {
     while (now_ >= next_vblank_) {
         next_vblank_ += 16683; ++vcount_;
 #if defined(__ANDROID__)
-        if (clock_ == Clock::RealTime) perf_hint::frame(host_us(), idle_us_);
+        if (clock_ == Clock::RealTime) perf_hint::frame(host_us(), idle_us_, flip_pending_, flip_vblanks_);
 #endif
+        flip_pending_ = false;
         for (auto &[id, t] : threads_)
             if (is_waiting(*t) && t->wait == WaitType::Vblank) wake(*t, 0);
         for (auto &f : vblank_hooks_) f();

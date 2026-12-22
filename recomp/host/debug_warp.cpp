@@ -51,14 +51,16 @@ constexpr BootAddr kSaveBlock = kBase + 0x37011C;
 constexpr std::uint32_t kSaveBlockSize = 0x20AD0;
 constexpr BootAddr kFileIndex = kBase + 0x3701AC;        // the file in use; records from here, 0x1FC each
 constexpr std::uint32_t kRecordSize = 0x1FC, kCheckpointFrom = 0x1C4, kCheckpointTo = 0x1E4;
-// The sub-weapon Richter holds: the game's byte (subweapon_get / _set, 0x50D24 /
+// The sub-weapon the player holds: the game's byte (subweapon_get / _set, 0x50D24 /
 // 0x50E18), which a new area copies to the player, and the player's own copy at
 // +0x405 (the pickup, 0x89478, writes both). Player: the task of class
-// TaskPlayer00.
+// TaskPlayer00 (Richter) or TaskPlayer01 (Maria). Both use the same two bytes, each
+// with codes of their own (Maria's read from her pickups, TaskObject +0xA4, in
+// report_020: 1 the bird, 2 cat, 3 turtle, 4 dragon, 5 notes, 6 egg).
 constexpr BootAddr kSubWeapon = kBase + 0x3F5A2C;
-constexpr BootAddr kRichterVtable = kBase + 0x2ECB38;
+constexpr BootAddr kRichterVtable = kBase + 0x2ECB38, kMariaVtable = kBase + 0x2ECB8C;
 constexpr std::uint32_t kHeldAt = 0x405;
-constexpr int kSubWeapons = 7;
+constexpr int kSubWeapons = 7, kMariaSubWeapons = 6;
 constexpr int kStages = 13, kAreas = 105;
 constexpr std::uint32_t kPlaying = 0x1B, kAreaChange = 0x29, kLoadResources = 0x09;
 constexpr unsigned kStartTimeout = 120, kArriveTimeout = 3600;   // stage 0 plays its opening (about 1300) first   // vblanks
@@ -81,10 +83,16 @@ std::uint32_t game_task(psprecomp::GuestMemory &m) {
 
 int stage_of(psprecomp::GuestMemory &m, int area) { return m.load8(kAreaStage + area); }
 
-std::uint32_t richter(psprecomp::GuestMemory &m) {
+// The player's task (0: none), and whether it is Maria.
+std::uint32_t player_task(psprecomp::GuestMemory &m, bool *maria = nullptr) {
     std::uint32_t t = m.contains(kTaskManager, 4) ? m.load32(kTaskManager) : 0u;
-    for (unsigned i = 0; i < 1024 && t && m.contains(t, kHeldAt + 1u); i++, t = m.load32(t + 4u))
-        if (m.load32(t) == std::uint32_t(kRichterVtable)) return t;
+    for (unsigned i = 0; i < 1024 && t && m.contains(t, kHeldAt + 1u); i++, t = m.load32(t + 4u)) {
+        const std::uint32_t vtable = m.load32(t);
+        const bool is_maria = vtable == std::uint32_t(kMariaVtable);
+        if (!is_maria && vtable != std::uint32_t(kRichterVtable)) continue;
+        if (maria) *maria = is_maria;
+        return t;
+    }
     return 0;
 }
 
@@ -92,7 +100,7 @@ std::string subweapon_unavailable_locked() {
     if (!g_rt) return "the game is not running";
     auto &m = g_rt->memory();
     if (!game_task(m)) return "only in a stage of the main game";
-    if (!richter(m)) return "only when playing as Richter";
+    if (!player_task(m)) return "only while Richter or Maria is in the stage";
     return "";
 }
 
@@ -196,10 +204,12 @@ std::string debug_subweapon_give(int code) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const std::string why = subweapon_unavailable_locked();
     if (!why.empty()) return why;
-    if (code < 0 || code > kSubWeapons) return "no such sub-weapon";
     auto &m = g_rt->memory();
+    bool maria = false;
+    const std::uint32_t player = player_task(m, &maria);
+    if (code < 0 || code > (maria ? kMariaSubWeapons : kSubWeapons)) return "no such sub-weapon";
     m.store8(kSubWeapon, std::uint8_t(code));
-    m.store8(richter(m) + kHeldAt, std::uint8_t(code));
+    m.store8(player + kHeldAt, std::uint8_t(code));
     input_note_subweapon(code);
     return "";
 }
@@ -208,7 +218,13 @@ int debug_subweapon_held() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!subweapon_unavailable_locked().empty()) return -1;
     auto &m = g_rt->memory();
-    return int(m.load8(richter(m) + kHeldAt));
+    return int(m.load8(player_task(m) + kHeldAt));
+}
+
+bool debug_subweapon_maria() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    bool maria = false;
+    return subweapon_unavailable_locked().empty() && player_task(g_rt->memory(), &maria) && maria;
 }
 
 std::string debug_warp_unavailable() {

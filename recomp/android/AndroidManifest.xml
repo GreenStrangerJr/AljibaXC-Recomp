@@ -21,6 +21,9 @@
         android:hardwareAccelerated="true"
         android:isGame="true"
         android:appCategory="game">
+        <!-- Lets simpleperf and Perfetto sample this (release) build from adb shell
+             (tools/android_capture.ps1, test "profile"); no cost while nothing samples it. -->
+        <profileable android:shell="true" />
         <activity android:name=".AljibaXCActivity"
             android:label="@string/app_name"
             android:alwaysRetainTaskState="true"
