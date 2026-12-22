@@ -161,11 +161,13 @@ private:
         return true;
     }
 
-    // The path has the voice language's folder in front: "jp/bgm/CD_004.at3".
+    // The path has the voice language's folder in front: "jp/bgm/CD_004.at3", "eng/bgm/CD_004.at3".
+    // "eng" is as long as "bgm": the name decides, not the length.
     bool track_is(const char *start) const {
         std::uint32_t at = a_.path;
-        for (std::uint32_t i = 0; i < 4u; i++)
-            if (m_.load8(a_.path + i) == '/') { if (i < 3u) at += i + 1u; break; }
+        const bool folder = m_.load8(at) != 'b' || m_.load8(at + 1u) != 'g' || m_.load8(at + 2u) != 'm';
+        for (std::uint32_t i = 0; folder && i < 4u; i++)
+            if (m_.load8(a_.path + i) == '/') { at += i + 1u; break; }
         for (std::uint32_t i = 0; start[i]; i++)
             if (m_.load8(at + i) != std::uint8_t(start[i])) return false;
         return true;

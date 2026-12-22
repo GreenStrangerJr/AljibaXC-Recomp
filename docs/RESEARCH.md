@@ -1497,7 +1497,9 @@ player variables -0x7DC0 (matched instruction by instruction, not run). Korea ru
   sets it). 0x096CC104/108 (left/length) drive a black overlay on the game's picture only, alpha (length - left) * 256 / length.
 - **CD tracks.** CD_PLAYWAIT (0x08824948) held the PC Engine until the disc played. The port returns while the file opens and
   its first 256 KB load: the prologue was at frame 11 of its script when the music started, now at 0. Paths have the voice
-  language in front ("jp/bgm/CD_004.at3"); short jingles are BGM_*.
+  language in front ("jp/bgm/CD_004.at3", "eng/bgm/CD_004.at3"; the two CD_004 files are identical); short jingles are BGM_*.
+  Until 2026-12-22 (first 1.03 packages) only "jp/" was recognised: with English voices the prologue got no loading times and
+  jingles were waited for. Seen in a Windows log: no "shot loads" line. Fixed in track_is() after those packages.
 - **Prologue against its music** (track CD_004, mode $30 = 0x0A, script frame in $7A/$7B). The PC Engine went black at each of the
   19 cuts to load the next shot from the CD while the music track played on; the port cuts at once and only keeps the old
   picture for 4 frames. Measured in a PC Engine video (30 fps, one recording, so +-2 vblanks) and in ours, both from the music's

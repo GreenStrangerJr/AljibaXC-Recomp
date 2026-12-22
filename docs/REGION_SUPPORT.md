@@ -163,5 +163,9 @@ The sizes are relative (S, M or L) and do not promise a schedule.
   `cen.bin` and `st0.bin` differ. So the US package's code can run Korea with the
   release entry, the parental level, two hooks for the swapped numbers and the two
   Korean overlays compiled as extras.
-- **Korean text:** the language and fonts of the Korean release have not been looked at.
+- **Korean text:** none (2026-12-23, file lists and SHA-1s of the two discs). The Korean disc has the same 3,054 file
+  names as the US one, no Korean folder, and identical menu, font and subtitle files; the programs name only en, fr, ge,
+  it, sp and jp. Both discs have English (and Japanese) game files; for French, German, Italian and Spanish only
+  Symphony's `ms/<language>/save00.tm2`. So OPTIONS > LANGUAGE > TEXT is rightly left out there. Not looked into:
+  what the bytes that differ in the two SOTN stages and overlays are.
 - **Cross-region saves:** compatibility has not been tested.
