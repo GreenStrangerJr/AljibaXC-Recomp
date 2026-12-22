@@ -31,6 +31,7 @@ struct Settings {
     int voice_sotn = 0;          // VOICE LANGUAGE: Symphony of the Night's voices, 0 English, 1 Japanese
     int infinite_health = 0;     // CHEATS: Richter's health refilled every frame in the main game
     int infinite_hearts = 0;     // CHEATS: hearts kept at 99 in the main game
+    int unlock_games = 0;        // CHEATS: Rondo of Blood, Symphony of the Night and Peke open in ORIGINAL GAME (never saved)
     int sotn_size = 0;           // SOTN SIZE in FULL display size: 0 ORIGINAL (in game wider than the menus), 1 4:3, 2 3:2
     // Audio
     int android_low_latency = 1;   // Android: 1 the system's low-latency sound output, 0 its power-saving one (more delay)

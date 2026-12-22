@@ -132,7 +132,7 @@ Why things are the way they are. Newest first; each with the alternative rejecte
   statistics (`[perf]` GE lists, CSV render ms) read the clock in
   `YakumoVideo::ge_command`, once per GE command word (thousands per frame): 3
   `steady_clock::now()` reads each. (Figures below in fps are presents per second, repeats included, not the
-  game's own new frames: about 2x in new frames, see PERFORMANCE.md, "CORRECTION".) On a Galaxy A51 (Exynos 9611, EU, 1.01) every read
+  game's own new frames: about 2x in new frames, see PERFORMANCE.md, "CORRECTION".) On a slow phone (EU, 1.01) every read
   is a system call; simpleperf call graph in Stage 0's slow part: `steady_clock::now()`
   62% of the game thread (`ge_command` 70.5%). First change (a counter read,
   `cntvct_el0`, two per command): heavy parts 13-21 fps -> 35-57 fps, but the profile
@@ -143,7 +143,7 @@ Why things are the way they are. Newest first; each with the alternative rejecte
   run: two `steady_clock` reads per run, none per command. Side effects: the list run's
   own walking (about 1% of the thread) now counts as render, not guest, and the "GE
   lists" ms are lower than 1.01's on slow clocks (compare fps, not that column).
-  Rejected: keeping a counter read per command (still ~29% on the A51); sampling every
+  Rejected: keeping a counter read per command (still ~29% on the slow phone); sampling every
   Nth command (biases the figure for nothing gained). Not changed: the native menu's
   RAM scan (`TexTarget::find_copies`: 12% with the trace timers on, 59 -> 3 runs of
   "labels in save00" per session once frames got shorter, below 2% in clean profiles)
@@ -153,12 +153,12 @@ Why things are the way they are. Newest first; each with the alternative rejecte
 ## 2026-12: the 60 fps extra draw's RAM snapshot learns its dirty pages (Android)
 
 Decision: `CowSnapshot` saves the pages written in the last 8 snapshots at `begin()` (plain copy, left writable) and
-write-protects only the rest; `restore()` skips pre-saved pages that did not change (memcmp). Why: on a Galaxy A51
+write-protects only the rest; `restore()` skips pre-saved pages that did not change (memcmp). Why: on a slow phone
 a first-write fault costs a SIGSEGV round trip and the same ~100+ pages fault every extra draw (profile: `store32`,
 `sigreturn`, `memcpy`, kernel). Correctness is unchanged (every page the draw may write is saved before it runs,
 unknown pages still fault); a failed `mprotect` falls back to the full copy. Default on for Android, off elsewhere
 (ALJIBAXC_COW_LEARN=1 turns it on, =0 off) until replay-checked on Windows/Linux. Rejected: userfaultfd write
-protect (kernel 4.14 on the A51), soft-dirty bits (not readable on Android), a smaller protected range (the draw's
+protect (kernel 4.14 on the slow phone), soft-dirty bits (not readable on Android), a smaller protected range (the draw's
 write set is not known statically), skipping the snapshot (the extra draw must have no side effects).
 Verification: syntax-checked x86 and arm64; not built, not run.
 
@@ -173,13 +173,13 @@ text below describes the aid; the real answer is to cut the CPU work per game fr
 
 Problem: where the 60 fps work (2 ticks + 2 draws + snapshot + two lists) exceeds 33 ms a game frame, the game, which
 waits for the vblank, slips to 3+ vblanks: the screen shows 40 flips/s but the game runs at 20 game fps, in slow
-motion (Galaxy A51, Stage 0: ~43 ms). 30 fps mode would run at full speed. Decision: `hook_h1` asks
+motion (slow phone, Stage 0: ~43 ms). 30 fps mode would run at full speed. Decision: `hook_h1` asks
 `fps60_auto_allows_60()` each game frame; the work per game frame (H1 to H1 minus the kernel's idle time, EMA over
 ~7 frames, loads/pauses >150 ms ignored) above 31 ms for 12+ frames drops the extra draw; 60 returns when the work
 measured at 30 times the 60/30 ratio seen at the switch is under 27 ms and at least 8 s have passed (doubling to
 60 s if 60 fails again within 10 s). Settings `fps60_auto` (Android default 1, else 0) or env ALJIBAXC_FPS60_AUTO=0/1.
 Log lines `[fps60-auto]`; the `[perf]` line shows "60 fps dropped to 30 (auto)". Rejected: a fixed per-device
-choice (A51 vs RG556 vs Odin differ, scenes differ), blindly lowering the resolution (res1 did not help: not GPU
+choice (devices differ, scenes differ), blindly lowering the resolution (res1 did not help: not GPU
 bound), cutting the extra draw's lists (fidelity), keeping 60 always (slow motion is worse than 30 fps).
 Risk: 30<->60 switches between game frames (the retired hybrid mode did this per frame; the hold-present state
 resolves by flips or 4 vblanks). Not yet run: whether 30 fps in Stage 0's heavy part reaches full speed (work at 30 is
@@ -193,3 +193,13 @@ copy changed), and once the host has written a save, BOOT.BIN is started again t
 the desktop, title menu, no logos). No save written: no restart, the language comes with the next start. After SAVE FILE's
 import or erase: restart without saving, so the old save does not come back. No new AOT hooks. `--language` still wins for
 tests until the menu changes it; RESTORE DEFAULTS keeps the language. "FRANCAIS": the menu font has no C with a cedilla.
+
+## 2026-12-22 Rondo of Blood: the port's own faults are fixed, on by default
+Music fades, the black screen between rooms, and scenes that ran ahead of their music (RESEARCH.md, same date) differ from the
+PC Engine because of the PSP port. They are put right through the game's own variables in a vblank hook (rondo_fixes.cpp):
+no change to generated code, no new hooks, the same for both renderers. The black time is a fixed 10 vblanks (0.17 s),
+the user's choice: 60 was too long in play; a video of the console shows about 14 at the first cut of stage 1. Fade lengths stay the port's (36 vblanks, about 0.6 s; the console's
+System Card fade is longer). Black applies to cuts inside a stage only: not to doors that scroll, stage starts or deaths.
+Off switches: ALJIBAXC_RONDO_FADE=0, ALJIBAXC_RONDO_ROOM_BLACK=0 (or another number of vblanks), ALJIBAXC_RONDO_CD_WAIT=0,
+ALJIBAXC_RONDO_SCENE_LOADS=0. The prologue's loading times are a table measured from a PC Engine video, for that scene only:
+no guessed delay for scenes that were not measured.

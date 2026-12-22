@@ -19,6 +19,8 @@
 #include "native_menu.hpp"
 #include "input_replay.hpp"
 #include "debug_warp.hpp"
+#include "game_fixes.hpp"
+#include "rondo_fixes.hpp"
 #include "debug_flags.hpp"
 #include <cstdlib>
 #include <array>
@@ -1445,6 +1447,8 @@ static int run_host(int argc, char **argv) {
         // Debug mode: warps to a stage and area, asked for from the F5 pause (debug_warp.cpp),
         // and the saved event flags watched for the F4 window's Flags tab (debug_flags.cpp).
         if (is_boot) debug_warp_install(rt);
+        if (is_boot) game_fixes_install(rt);
+        if (!is_boot && ends("/PCE.ELF")) rondo_fixes_install(rt);
         if (is_boot) debug_flags_install(rt);
         if (is_boot) install_release_fixes(rt);                         // Korea on the US code
         // CHEATS, INFINITE HEALTH (main game): the real health is a byte at

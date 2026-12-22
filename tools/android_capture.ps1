@@ -25,7 +25,7 @@ param(
     [string]$Test,
     [ValidateSet("prepare", "fetch")][string]$Phase = "prepare",
     [string]$Package = "io.github.greenstrangerjr.aljibaxc",
-    [string]$Out = "$env:TEMP\aljibaxc_a51",
+    [string]$Out = "$env:TEMP\aljibaxc_phone",
     [string]$Adb = "adb",
     [string]$PgoData = ""                              # pgo fetch: where the merged profile goes (default: ..\builds\pgo\aljibaxc.profdata beside the project folder)
 )
@@ -113,7 +113,7 @@ if ($Test -eq "restore") {
 
 # counters: hardware counters of the running game in the slow part (6 s per set; stay in the slow part).
 # Instructions per cycle and cache refills say whether the game thread waits for memory or executes instructions
-# (docs/RENDER_PLAN.md, "B1+B2 on the A51"). A set the phone does not support prints an error: that is a result too.
+# (docs/RENDER_PLAN.md, "B1+B2 on the slow phone"). A set the phone does not support prints an error: that is a result too.
 if ($Test -eq "counters") {
     $running = (& $Adb shell pidof $Package | Out-String).Trim()
     if (-not $running) { throw "The game is not running: start it, reach the slow part, then run this." }
@@ -171,15 +171,15 @@ if ($Test -eq "profile-cg") {
     $devData = "/data/local/tmp/aljibaxc.cg.perf.data"
     Write-Host "recording 15 s with call graphs (frame pointers; stay in the slow part) ..."
     & $Adb shell "simpleperf record --app $Package --call-graph fp -f 2000 --duration 15 -o $devData"
-    $dataLocal = Join-Path $Out "a51-profile-cg.data"
+    $dataLocal = Join-Path $Out "phone-profile-cg.data"
     & $Adb pull $devData $dataLocal | Out-Null
     $simpleperf = Get-ChildItem "$env:LOCALAPPDATA\Android\Sdk\ndk\*\simpleperf\bin\windows\x86_64\simpleperf.exe" | Select-Object -Last 1
     if (-not $simpleperf) { throw "simpleperf.exe not found under the Android SDK's ndk folder." }
     $symDir = Join-Path $Out "sym"
     New-Item -ItemType Directory -Force $symDir | Out-Null
     Copy-Item (Join-Path $Root "build-android\libmain.so") $symDir -Force
-    $incl = Join-Path $Out "a51-profile-cg-inclusive.txt"
-    $kern = Join-Path $Out "a51-profile-cg-kernel-callers.txt"
+    $incl = Join-Path $Out "phone-profile-cg-inclusive.txt"
+    $kern = Join-Path $Out "phone-profile-cg-kernel-callers.txt"
     & $simpleperf.FullName report -i $dataLocal --symdir $symDir --children --sort symbol --percent-limit 1.5 | Out-File $incl -Encoding utf8
     # who calls the libc and allocator functions (the 10% of the flat profile) and what is behind the kernel time
     & $simpleperf.FullName report -i $dataLocal --symdir $symDir --symbols "__memcpy;memcpy;memset;memcmp;je_free;je_malloc;je_sdallocx;je_rallocx;operator new;operator delete" -g caller --sort symbol --percent-limit 0.3 | Out-File $kern -Encoding utf8
@@ -197,15 +197,15 @@ if ($Test -eq "profile") {
     $devData = "/data/local/tmp/aljibaxc.perf.data"
     Write-Host "recording 20 s of the game (stay in the slow part) ..."
     & $Adb shell "simpleperf record --app $Package -f 1500 --duration 20 -o $devData"
-    $dataLocal = Join-Path $Out "a51-profile.data"
+    $dataLocal = Join-Path $Out "phone-profile.data"
     & $Adb pull $devData $dataLocal | Out-Null
     $simpleperf = Get-ChildItem "$env:LOCALAPPDATA\Android\Sdk\ndk\*\simpleperf\bin\windows\x86_64\simpleperf.exe" | Select-Object -Last 1
     if (-not $simpleperf) { throw "simpleperf.exe not found under the Android SDK's ndk folder." }
     $symDir = Join-Path $Out "sym"
     New-Item -ItemType Directory -Force $symDir | Out-Null
     Copy-Item (Join-Path $Root "build-android\libmain.so") $symDir -Force
-    $threads = Join-Path $Out "a51-profile-threads.txt"
-    $funcs = Join-Path $Out "a51-profile-functions.txt"
+    $threads = Join-Path $Out "phone-profile-threads.txt"
+    $funcs = Join-Path $Out "phone-profile-functions.txt"
     & $simpleperf.FullName report -i $dataLocal --symdir $symDir --sort comm --percent-limit 1 | Out-File $threads -Encoding utf8
     & $simpleperf.FullName report -i $dataLocal --symdir $symDir --sort comm,dso,symbol --percent-limit 0.5 | Out-File $funcs -Encoding utf8
     Write-Host "`n== by thread =="; Get-Content $threads | Select-Object -First 25
@@ -241,7 +241,7 @@ if ($Test -eq "pgo") {
     if ($LASTEXITCODE -ne 0) { throw "llvm-profdata merge failed" }
     Write-Host "pgo: merged $($raws.Count) file(s) from $rawDir into $PgoData ($([math]::Round((Get-Item $PgoData).Length / 1KB)) KB)"
     & $profdata.FullName show $PgoData | Select-Object -Last 6
-    $logLocal = Join-Path $Out "a51-pgo.log"
+    $logLocal = Join-Path $Out "phone-pgo.log"
     & $Adb pull "$dir/aljibaxc.log" $logLocal | Out-Null
     Write-Host "log: $logLocal  ([pgo] lines: $(@(Select-String -Path $logLocal -Pattern '^\[pgo\]').Count))"
     return
@@ -283,7 +283,7 @@ if ($Phase -eq "prepare") {
 }
 
 # fetch
-$logLocal = Join-Path $Out "a51-$Test.log"
+$logLocal = Join-Path $Out "phone-$Test.log"
 & $Adb pull "$dir/aljibaxc.log" $logLocal | Out-Null
 Write-Host "log: $logLocal"
 $text = [System.IO.File]::ReadAllLines($logLocal, $utf8)
@@ -313,7 +313,7 @@ if (-not $plan.perf) {
 $newest = (& $Adb shell "ls -t $dir/captures/perf_*.csv" 2>$null | Select-Object -First 1)
 if ($newest) {
     $newest = $newest.Trim()
-    $csvLocal = Join-Path $Out "a51-$Test.csv"
+    $csvLocal = Join-Path $Out "phone-$Test.csv"
     & $Adb pull $newest $csvLocal | Out-Null
     Write-Host "csv: $csvLocal"
     Write-Host "`n== per-frame summary =="

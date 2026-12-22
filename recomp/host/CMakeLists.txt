@@ -27,7 +27,7 @@ set(FRAMEWORK decoder deflate elf32 guest_memory interpreter nid_registry runtim
 list(TRANSFORM FRAMEWORK PREPEND "${PSPRECOMP_DIR}/src/")
 list(TRANSFORM FRAMEWORK APPEND ".cpp")
 
-set(ALJIBAXC_HOST_SOURCES main.cpp release.cpp kernel.cpp hle_kernel.cpp hle_io.cpp hle_av.cpp hle_system.cpp vfpu_ext.cpp iso.cpp ge_soft.cpp sas.cpp audio_out.cpp atrac.cpp mpeg.cpp crash_win.cpp fps60.cpp debug_objects.cpp debug_warp.cpp debug_flags.cpp native_menu.cpp frontend.cpp settings.cpp postfx.cpp cow_snapshot.cpp paths.cpp anim_trace.cpp write_probe.cpp quad_probe.cpp write_watch.cpp input_replay.cpp sotn_overlays.cpp sotn_options.cpp
+set(ALJIBAXC_HOST_SOURCES main.cpp release.cpp kernel.cpp hle_kernel.cpp hle_io.cpp hle_av.cpp hle_system.cpp vfpu_ext.cpp iso.cpp ge_soft.cpp sas.cpp audio_out.cpp atrac.cpp mpeg.cpp crash_win.cpp fps60.cpp debug_objects.cpp debug_warp.cpp debug_flags.cpp game_fixes.cpp rondo_fixes.cpp native_menu.cpp frontend.cpp settings.cpp postfx.cpp cow_snapshot.cpp paths.cpp anim_trace.cpp write_probe.cpp quad_probe.cpp write_watch.cpp input_replay.cpp sotn_overlays.cpp sotn_options.cpp
     pk/save_data/aes128.cpp pk/save_data/savedata_crypto.cpp pk/save_data/param_sfo.cpp pk/crypto_keys_builtin.cpp
     ../third_party/tiny_aes/aes.c gpu_raster.cpp ${FRAMEWORK})
 if(ANDROID)
@@ -38,7 +38,7 @@ if(ANDROID)
   target_compile_definitions(AljibaXC PRIVATE ALJIBAXC_ANDROID_APP=1)
   target_link_libraries(AljibaXC PRIVATE android log mediandk)   # mediandk: FFmpeg's MediaCodec support (libavcodec)
   # AljibaXC (docs/OPTIMIZATION_PLAN.md, L2.1): calls between our own functions go straight to them
-  # instead of through the PLT (@plt was 3.4% of the game thread on the Galaxy A51). Host sources are
+  # instead of through the PLT (@plt was 3.4% of the game thread on the slow phone). Host sources are
   # compiled with hidden visibility and the library binds its own functions at link time
   # (-Bsymbolic-functions; this also covers the generated AOT units without recompiling them).
   # What Android looks up by name stays exported: SDL_main (SDL_DECLSPEC) and the JNI entry points
@@ -51,9 +51,9 @@ if(ANDROID)
   endif()
   # AljibaXC (docs/OPTIMIZATION_PLAN.md, L2.2): ThinLTO over the host and PSPRecomp framework sources,
   # so small functions in other files are inlined (GuestMemory::load32 was 2.1% of the game thread on the
-  # Galaxy A51 as an out-of-line call). The generated AOT units and the vcpkg libraries stay ordinary
+  # slow phone as an out-of-line call). The generated AOT units and the vcpkg libraries stay ordinary
   # objects (each AOT unit already needs over 1 GB to compile).
-  # Measured on the A51 2026-12-21: no change (GE lists 2.52 us/draw either way, load32 still out of line), so it
+  # Measured on the slow phone 2026-12-21: no change (GE lists 2.52 us/draw either way, load32 still out of line), so it
   # stays off by default; -DALJIBAXC_ANDROID_THINLTO_TRY=ON turns it on for experiments (e.g. with PGO).
   option(ALJIBAXC_ANDROID_THINLTO_TRY "Android: ThinLTO for the host and framework sources of libmain.so" OFF)
   if(ALJIBAXC_ANDROID_THINLTO_TRY)

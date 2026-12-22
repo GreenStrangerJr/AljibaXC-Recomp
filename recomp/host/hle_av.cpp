@@ -276,7 +276,7 @@ std::uint64_t scroll_texture(psprecomp::GuestMemory &m, const GeList &l) {
 void ge_run(Runtime &rt, int id) {
     GeList &l = g_lists[id];
     auto &m = rt.memory();
-    const FastMem fm(rt);   // the list words through a pointer: one out-of-line GuestMemory::load32 per GE command was ~3% of the A51's heavy-part samples
+    const FastMem fm(rt);   // the list words through a pointer: one out-of-line GuestMemory::load32 per GE command was ~3% of the slow phone's heavy-part samples
     g_video->list_resumed();
     if (timeline_on()) {
         char what[64]; std::snprintf(what, sizeof what, "GE list %08X runs%s", l.pc, fps60_in_extra_frame() ? " (extra frame)" : "");

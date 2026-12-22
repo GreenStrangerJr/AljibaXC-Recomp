@@ -415,7 +415,7 @@ Status:
    Yakumo builds them only for its Android app; desktop calls are guarded by
    ALJIBAXC_ANDROID_APP / __ANDROID__). The first Windows build failed on
    android_display.cpp (dlfcn.h).
-7. First Windows test (RTX 3080 Ti): runs at a steady 59.9 fps, game 5-6 ms,
+7. First Windows test (desktop GPU): runs at a steady 59.9 fps, game 5-6 ms,
    GE lists 2-3 ms per frame in stages (old GPU path: 13-17 ms of render).
    Crash fixed: fps60 re-animation (research, parked) is now opt-in
    (ALJIBAXC_FPS60_REANIM=1); it called func_00039240 on actors recorded earlier in
@@ -1499,6 +1499,9 @@ emulator) and can be exported and imported freely:
   all of it within one frame, or a fall, still ends the life.
 - `infinite_hearts=0/1`: CHEATS' second entry. In the main game the hearts, the
   byte two after the health (0x08BF9A2A), are kept at 99.
+- `unlock_games=0/1`: CHEATS' third entry. Puts 0x80 in the main game's three "extra unlocked"
+  bytes (save +0x10, 0x08B7412C) where they are 0; the game's own unlocks are 1. The save written
+  to disk gets 0 in its place (hle_system.cpp), so nothing is unlocked for good.
 
 - `voice_rob=0/1`, `voice_sotn=0/1`: VOICE LANGUAGE (OPTIONS' fourth entry) is
   the recompilation's screen: DXC, ROB and SOTN, each ENGLISH or JAPANESE. The

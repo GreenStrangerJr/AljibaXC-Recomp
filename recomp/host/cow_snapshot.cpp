@@ -14,7 +14,7 @@
 // effect pools). Each page written in one of the last kLearnWindow snapshots is saved
 // at begin() with a plain copy and left writable, so only a page not seen before
 // faults. A fault costs a signal (SIGSEGV), a page copy, an mprotect and a sigreturn;
-// on a Galaxy A51 that was the largest single cost besides the lists (docs/PERFORMANCE.md).
+// on a slow phone that was the largest single cost besides the lists (docs/PERFORMANCE.md).
 // restore() copies back only the pre-saved pages that really changed (memcmp).
 #include "cow_snapshot.hpp"
 #include "release.hpp"

@@ -2243,7 +2243,7 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     // AljibaXC: the game's own clock paces the frames (a present at every vblank), so
     // presenting must not wait for the display: with FIFO the queue filled over
     // the minutes (the display and the PSP's 59.94 Hz drift apart) and every
-    // present waited up to a whole frame (the AYN Odin lagged after a while).
+    // present waited up to a whole frame (a fast handheld lagged after a while).
     // Mailbox shows the newest frame and never blocks; FIFO stays the fallback.
     if (impl.requested_present == settings::PresentMode::Fifo) impl.requested_present = settings::PresentMode::Mailbox;
 #endif
@@ -3114,7 +3114,7 @@ void VulkanRenderer::Impl::request_display_rate() {
     // AljibaXC: the host presents at every vblank (60 a second) whether or not frames
     // are interpolated, so the surface must run at 60 at least. At 30 every
     // present waited 33 ms for a buffer and the vblank loop fell further and
-    // further behind (the game froze for growing stretches on the AYN Odin).
+    // further behind (the game froze for growing stretches on a fast handheld).
     const float rate = static_cast<float>(std::max(60.0, pacing::requested_rate(frame_rate, display_hz)));
     if (android::request_display_frame_rate(native_window, rate))
         std::cout << "[render] requested Android surface frame rate " << rate << " Hz\n";
@@ -4970,7 +4970,7 @@ void VulkanRenderer::Impl::store_target_copies(GuestMemory &memory) {
         }
         // The rows drawn, copied out of the mapped buffer in one block first (as
         // collect_writeback does): read pixel by pixel there, a store took ~10 ms on a
-        // Galaxy A55 (its host-cached memory is slow to read in small pieces).
+        // mid-range phone (its host-cached memory is slow to read in small pieces).
         const perf::Clock::time_point copy_start = perf::Clock::now();
         invalidate_writeback(copy->staging.memory);
         const std::size_t row0 = static_cast<std::size_t>(std::clamp(copy->rect[1], 0, static_cast<int>(kPspHeight)));
@@ -7954,9 +7954,9 @@ void VulkanRenderer::Impl::worker_enqueue(const DrawCall &call, const DrawResolv
 
 #if defined(__linux__)
 namespace {
-// AljibaXC (docs/RENDER_PLAN.md section 11): the render worker's core. On a Galaxy A51 it was seen on a LITTLE core
+// AljibaXC (docs/RENDER_PLAN.md section 11): the render worker's core. On a slow phone it was seen on a LITTLE core
 // (Cortex-A53, 1.7 GHz) while the game thread ran on a big one, and it fell ~1500 records behind. Here it is limited
-// to the cores of every cluster but the slowest (by cpuinfo_max_freq): cores 4-7 on the A51. Test aid while the worker
+// to the cores of every cluster but the slowest (by cpuinfo_max_freq): cores 4-7 on the slow phone. Test aid while the worker
 // is opt-in; ALJIBAXC_RENDER_THREAD_ANYCORE=1 leaves the placement to the system. Named "AljibaXC-render".
 void place_render_worker() {
     pthread_setname_np(pthread_self(), "AljibaXC-render");
@@ -8154,7 +8154,7 @@ void VulkanRenderer::write_back_drawn_targets(GuestMemory &memory, std::uint32_t
     if (!impl.ready || disabled) return;
     // AljibaXC: each frame's drawn targets are copied in its own commands and stored at
     // the next flip, as the shown frame is (write_back_frame): one frame later, without
-    // the wait for the GPU every frame took before (SotN on a Galaxy A55: about 11 ms a
+    // the wait for the GPU every frame took before (SotN on a mid-range phone: about 11 ms a
     // frame, a third of its frames shown). ALJIBAXC_SYNC_TARGET_WRITEBACK=1: as before.
     static const bool sync = std::getenv("ALJIBAXC_SYNC_TARGET_WRITEBACK") != nullptr;
     if (!sync) impl.store_target_copies(memory);

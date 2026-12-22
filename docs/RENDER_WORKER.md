@@ -1,8 +1,8 @@
 # Render worker: design (draft, 2026-12-21, nothing built)
 
-Goal: take the renderer's per-draw CPU work (`VulkanRenderer::submit`, ~13% of the A51's game thread in the heavy part of
+Goal: take the renderer's per-draw CPU work (`VulkanRenderer::submit`, ~13% of the slow phone's game thread in the heavy part of
 Stage 0, ~27% with decode and culling) off the game thread, so the game thread has less than 33.3 ms of work per game frame
-at 60 fps. Evidence and numbers: PERFORMANCE.md (A51 sections of 2026-12-21), RESEARCH.md (option 6 and its updates).
+at 60 fps. Evidence and numbers: PERFORMANCE.md (slow phone sections of 2026-12-21), RESEARCH.md (option 6 and its updates).
 Unverified until built: every gain below is an estimate.
 
 ## What the measurements allow
@@ -62,7 +62,7 @@ affinity); add it to the ADPF session if hints are ever enabled.
 - Stage 0 (done): counters in the `[perf]` line and perf-base split.
 - Stage 1: queue plus worker running the whole back half; `ALJIBAXC_RENDER_THREAD=1` (Android, tests only). Gate: Windows
   replays produce identical frame hashes with the worker on and off (same Vulkan commands in the same order); Vulkan
-  validation clean; A51 `clean` heavy part improves by more than the ~3 new frames/s noise.
+  validation clean; slow phone `clean` heavy part improves by more than the ~3 new frames/s noise.
 - Stage 2: also copy raw vertex bytes (plus bone matrices and the layout) at walk time and run `decode_vertices`,
   `drop_triangles_outside` and the bone blend on the worker. `bone_hook_` (fps60 pose smoothing) still runs on the game
   thread because it reads fps60 state. Needs `g_morph_weights` and `decode_indices_` made per record.
@@ -171,9 +171,9 @@ Known soft spots, to check or fix after a first run:
 - `Split::Draw`/`Texture` timers on the game thread now measure only the front half.
 - The worker thread has no priority or affinity setting yet (the scheduler picks the core).
 Test plan: (1) Windows replay with and without the env var, screenshots compared with the baseline (identical expected);
-(2) A51 `-Test clean` against `-Test worker`: new frames/s in the heavy part and the worker line.
+(2) slow phone `-Test clean` against `-Test worker`: new frames/s in the heavy part and the worker line.
 
-## First A51 result, 2026-12-21 (Galaxy A51, EU build, same Stage 0 route, `clean` against `worker`, one run each)
+## First slow phone result, 2026-12-21 (EU build, same Stage 0 route, `clean` against `worker`, one run each)
 - It runs: no hang, no crash, no `[slow-frame]` lines. The picture was not compared (the Windows replay check was not reported).
 - **Speed: no measurable gain.** Heavy part, new frames/s: `clean` 33.9 / 40.0 / 38.6 / 39.1 / 43.0 / 41.5; `worker` 33.8 / 35.1 / 38.6 / 39.9 / 40.9 / 39.9
   (the routes are not identical, so compare the ranges only). Game thread per 60 Hz frame: `GE lists` 5.3-6.9 ms in both, `game` 5.9-6.9 in both,
@@ -183,12 +183,12 @@ Test plan: (1) Windows replay with and without the env var, screenshots compared
   target sampled) in the heaviest second.
 - **Reading (unmeasured):** the estimate "13% of the game thread" was wrong or is eaten up by the hand-over. The cost of the ring is the main suspect:
   every draw copies a `DrawCall` (two vectors, four 4x4 matrices, ~15 state structs, probably ~1 KB) plus a `DrawResolved` into a 2048-slot ring
-  (~2.4 MB, larger than the A51's L2), so each write misses the cache; 115,000 draws/s x ~1-1.5 us = 11-17% of a second, which would cancel the
-  13% saved. Other suspects: the cores the two threads land on (Exynos 9611: 4 x A73 + 4 x A53), and a lower clock when two cores run.
+  (~2.4 MB, larger than the slow phone's L2), so each write misses the cache; 115,000 draws/s x ~1-1.5 us = 11-17% of a second, which would cancel the
+  13% saved. Other suspects: the cores the two threads land on (4 x A73 + 4 x A53), and a lower clock when two cores run.
 - Next (to separate these before changing anything): with `worker` prepared and the game in the heavy part, `-Test cores` (CPU % and core of every thread,
   clocks) and `-Test profile` (simpleperf by thread and function: memcpy/copy-assignment share on the game thread, what the worker thread costs).
   Possible changes after that: a ring that fits the cache (256 slots), sending only the state that changed (stage 3), pinning the worker to a big core.
 
 ## Correctness result and what came next, 2026-12-21
 Windows replay of stage0.rec (144 screenshots): split build and worker build are byte-identical to the 1.01 baseline (0 of 144 differ in each).
-The worker is correct but gave no A51 speed-up; the analysis of why and the plan that replaces "more threads" are in docs/RENDER_PLAN.md.
+The worker is correct but gave no slow phone speed-up; the analysis of why and the plan that replaces "more threads" are in docs/RENDER_PLAN.md.

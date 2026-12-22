@@ -384,14 +384,14 @@ void Kernel::raise_interrupt(std::uint32_t func, std::uint32_t a0, std::uint32_t
 // Android's performance hint (ADPF, API 33+): each vblank the emulation thread
 // reports how long it worked in that frame (time minus idle) against the
 // 16.7 ms target. Without it the scheduler kept the thread on the prime cores
-// at high clocks for its short bursts (about 5 ms of work a frame): the AYN
-// Odin 3's prime cores reached ~60 C and the device kept warming where PPSSPP
+// at high clocks for its short bursts (about 5 ms of work a frame): a fast
+// handheld's prime cores reached ~60 C and the device kept warming where PPSSPP
 // stayed cool. With it the system picks the clock (and cores) that just meet
 // the target. Resolved at run time: the APK still loads on Android 10-12.
 // ALJIBAXC_NO_PERF_HINT=1 turns it off.
 // AljibaXC (docs/OPTIMIZATION_PLAN.md, L1): the work is reported per new picture, summed over the
 // vblanks it took and divided by the vblanks a picture should take (1 at 60 fps, 2 at 30). Measured
-// per vblank, a picture that needs three vblanks was reported as three on-time frames, and the A51's
+// per vblank, a picture that needs three vblanks was reported as three on-time frames, and the slow phone's
 // big cores stayed ~10% below their top clock in Stage 0's heavy part (hint off: ~5% faster per draw).
 // With no new picture for 4 vblanks (loading, a held picture, the software renderer) the average per
 // vblank is reported, as before. ALJIBAXC_PERF_HINT_PER_VBLANK=1: the old report, for comparison.

@@ -19,7 +19,7 @@
 //   GRAPHICS: WALLPAPER (the game's TYPE 1-6, and 7), resolution, scaling, 2D and 3D textures
 //   LANGUAGE: DXC VOICE (the game's), ROB VOICE, SOTN VOICE, and on the European disc
 //            TEXT: the language of all the games' text (the game restarts on leaving OPTIONS)
-//   EXTRA: CHEATS (infinite health, infinite hearts), SAVE FILE, RESTORE DEFAULTS
+//   EXTRA: CHEATS (infinite health, infinite hearts, unlock games), SAVE FILE, RESTORE DEFAULTS
 //   SAVE FILE: import, export (the system's folder dialog), erase (YES / NO)
 // While the cursor is on DISPLAY SIZE or WALLPAPER, the background is the game's own
 // preview (its DISPLAY SIZE and WALLPAPER screens draw the same).
@@ -756,7 +756,7 @@ int entries(Mode m) {
     switch (m) {
     case kRecomp: return 3;
     case kSaves: return 3;
-    case kGame: return 2;
+    case kGame: return 3;
     case kVoice: return current_release().five_languages ? 4 : 3;   // TEXT: the European disc
     case kTouch: return 2;
     case kDisplay: return 5;
@@ -789,6 +789,39 @@ bool dxc_voice_english() { return !g_rt || g_rt->memory().load8(kSaveVoiceByte) 
 // on, so a new choice restarts it (language_leaving, language_restart).
 constexpr BootAddr kSaveData = A(0x37011C), kSaveShadow = A(0x390BEC);   // the save, and its copy from when OPTIONS opened
 constexpr BootAddr kFadeLevel = A(0x48661C);          // 0 clear .. 255 black
+
+// CHEATS, UNLOCK GAMES: ORIGINAL GAME on the title menu lists the extras whose byte
+// (save +0x10: Rondo of Blood, Symphony of the Night, Peke; decomp/unlock.c) is not 0.
+// The cheat puts its own value (kUnlockedByCheat) where a byte is 0, every vblank, since
+// loading a save replaces them; the game's 1 is left alone. Switched off, its values go
+// back to 0. The file on disk never has them (hle_system.cpp), nor does the file's record
+// (+0x3E), so finding a game in a stage still unlocks it as on the disc.
+void apply_unlock_games(psprecomp::Runtime &rt) {
+    auto &m = rt.memory();
+    const bool on = settings().unlock_games != 0;
+    for (std::uint32_t i = 0; i < kSaveExtraCount; i++) {
+        const std::uint32_t at = kSaveData + (kSaveExtras + i);
+        const std::uint8_t v = m.load8(at);
+        if (on && v == 0) m.store8(at, kUnlockedByCheat);
+        else if (!on && v == kUnlockedByCheat) m.store8(at, 0);
+    }
+}
+bool original_game_listed(psprecomp::Runtime &rt) {
+    for (std::uint32_t i = 0; i < kSaveExtraCount; i++)
+        if (rt.memory().load8(kSaveData + (kSaveExtras + i)) != 0) return true;
+    return false;
+}
+bool g_original_game_was_listed = false;   // when the title menu was left (hook_title_dispatch)
+// OPTIONS is being left: the title's cursor stays on OPTIONS when the cheat added or
+// removed ORIGINAL GAME, the row above it.
+void unlock_games_leaving(psprecomp::Runtime &rt, std::uint32_t title_task) {
+    apply_unlock_games(rt);
+    const bool now = original_game_listed(rt);
+    if (now == g_original_game_was_listed) return;
+    auto &m = rt.memory();
+    m.store32(title_task + 0x38, std::uint32_t(std::max(0, int(m.load32(title_task + 0x38)) + (now ? 1 : -1))));
+    g_original_game_was_listed = now;
+}
 int g_start_language = 1;                // settings' language when this program started
 unsigned g_language_saves = 0;           // saves written until then (saves_written)
 bool g_saves_replaced = false;           // SAVE FILE imported or erased the saves: the disk's count, not the game's
@@ -851,7 +884,8 @@ std::pair<std::string, std::string> entry_text(Mode m, int i) {
         }
     case kGame:
         if (i == 0) return {text(L_INF_HEALTH), text(s.infinite_health ? L_ON : L_OFF)};
-        return {text(L_INF_HEARTS), text(s.infinite_hearts ? L_ON : L_OFF)};
+        if (i == 1) return {text(L_INF_HEARTS), text(s.infinite_hearts ? L_ON : L_OFF)};
+        return {text(L_UNLOCK_GAMES), text(s.unlock_games ? L_ON : L_OFF)};
     case kVoice: {
         if (i == 3) return {text(L_TEXT), language_name(s.language)};
         static const int names[] = {L_DXC_VOICE, L_ROB_VOICE, L_SOTN_VOICE};
@@ -1058,6 +1092,7 @@ bool change(Mode m, int i, int dir) {
         switch (i) {
         case 0: s.infinite_health = s.infinite_health ? 0 : 1; save_settings(); break;
         case 1: s.infinite_hearts = s.infinite_hearts ? 0 : 1; save_settings(); break;
+        case 2: s.unlock_games = s.unlock_games ? 0 : 1; save_settings(); break;
         default: return false;
         }
     } else if (m == kTouch) {
@@ -1206,12 +1241,12 @@ void hook_confirm_check(psprecomp::Runtime &rt, AllegrexContext &c) {
 }
 
 void hook_confirmed(psprecomp::Runtime &rt, AllegrexContext &c) {     // OPTIONS: EXIT leaves
-    if (rt.memory().load32(task(c) + 0x3C) == kExit) { rt.memory().store32(task(c) + 0x30, 0x25C); language_leaving(rt, c); }
+    if (rt.memory().load32(task(c) + 0x3C) == kExit) { rt.memory().store32(task(c) + 0x30, 0x25C); unlock_games_leaving(rt, task(c)); language_leaving(rt, c); }
     c.pc = kLogicNext;
 }
 
 void hook_cancel_check(psprecomp::Runtime &rt, AllegrexContext &c) {
-    if (g_mode == kMain && c.gpr[2] != 0) language_leaving(rt, c);
+    if (g_mode == kMain && c.gpr[2] != 0) { unlock_games_leaving(rt, task(c)); language_leaving(rt, c); }
     if (g_mode == kMain || c.gpr[2] == 0) { c.pc = original(kCancelCheck); return; }
     const auto [m, cur] = parent(g_mode);
     go(rt, c, m, cur);
@@ -1293,6 +1328,7 @@ void hook_title_wrap(psprecomp::Runtime &rt, AllegrexContext &c) {
 }
 
 void hook_title_dispatch(psprecomp::Runtime &rt, AllegrexContext &c) {
+    g_original_game_was_listed = original_game_listed(rt);
     if (int(rt.memory().load32(task(c) + 0x38)) == int(c.gpr[16]) + 2) {
         std::fprintf(stderr, "[recomp-menu] END GAME\n");
         g_quit = true;
@@ -2039,6 +2075,7 @@ bool install_native_menu(psprecomp::Runtime &rt) {
         rt.register_function(h.first, h.second, "menu_hook");
         i++;
     }
+    kernel().add_vblank_hook([&rt] { apply_unlock_games(rt); });       // CHEATS, UNLOCK GAMES
     std::fprintf(stderr, "[recomp-menu] OPTIONS: GAME SETTINGS, DISPLAY, GRAPHICS, LANGUAGE, EXTRA; END GAME on the title menu (needs the AOT hooks)\n");
     return true;
 }

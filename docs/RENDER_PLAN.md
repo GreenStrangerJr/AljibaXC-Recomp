@@ -1,6 +1,6 @@
-# Renderer front end: where the A51's time goes and what to change (research, 2026-12-21)
+# Renderer front end: where the slow phone's time goes and what to change (research, 2026-12-21)
 
-Question: Stage 0's heavy part runs at 34-45 new frames/s on the Galaxy A51 (Exynos 9611, Mali-G72); the target is 60.
+Question: Stage 0's heavy part runs at 34-45 new frames/s on the slow phone (8 cores, Mali GPU); the target is 60.
 The game thread is ~100% busy on one big core (idle ~1 ms per 16.7 ms), so the host work around the game must lose
 about a quarter. Is a lighter renderer the answer, and what exactly should be lighter? Everything below is from data
 already captured or from reading code; **estimates are marked, nothing here is a new measurement.**
@@ -29,18 +29,18 @@ of the draw path; the cost is the CPU bookkeeping around it (perf-base split: ho
 `res1` (a quarter of the pixels) did not change speed: the GPU is not what limits the heavy part at 40/s.
 Per GE draw the game thread spends ~2.5-3 us, ~85% of it per draw rather than per vertex.
 
-Things that were tried and measured to do nothing on the A51: hygiene (buffer reuse), GPU vertex decode (`gpu-raw`),
+Things that were tried and measured to do nothing on the slow phone: hygiene (buffer reuse), GPU vertex decode (`gpu-raw`),
 the AOT production switch, `res1`, and now the **render worker** (section 2).
 
 ## 2. What the worker taught us
 
 Windows replay (stage0.rec, 1800 frames, 144 screenshots): the unsplit baseline, the split build and the worker build are
-**byte-identical** (144 of 144 files each). So the split/worker mechanics are correct. On the A51 the heavy part stayed at
+**byte-identical** (144 of 144 files each). So the split/worker mechanics are correct. On the slow phone the heavy part stayed at
 34-41 new/s and the game thread's `GE lists` / `game` time per frame did not move, although the worker kept up (no full
 ring, 4-13 ms/s of waiting). On the PC the same build showed GE-list time 15-20% lower (2.5/2.0/1.9 ms -> 2.0/1.7/1.7, one run each).
-Reading: handing a ~1 KB `DrawCall` copy per draw to another core costs about what the offloaded half saves on the A51's small caches
+Reading: handing a ~1 KB `DrawCall` copy per draw to another core costs about what the offloaded half saves on the slow phone's small caches
 and memory system, and the PC overstates any gain that moves data between cores. **A PC replay is a correctness gate and a rough
-proxy, not a predictor of A51 speed.**
+proxy, not a predictor of slow phone speed.**
 
 ## 3. Code findings: what one PRIM costs (read, not measured)
 
@@ -90,21 +90,21 @@ Slices, each separate and revertible (a slice that fails its gate is dropped):
 - B2: item 2. Gate: byte-identical; **a check mode** (`ALJIBAXC_CHECK_STATE_CACHE=1`: build the state both ways every PRIM and compare, like the existing `CHECK_DIRECT_VERTICES`)
   reports 0 mismatches over the replay.
 - B3: item 3.
-- A51: **one** capture after B1+B2, then after B3. Pass = heavy part clearly above the 34-45 range; otherwise stop and read a profile first.
+- Slow phone: **one** capture after B1+B2, then after B3. Pass = heavy part clearly above the 34-45 range; otherwise stop and read a profile first.
 
-## 6. How we stop wasting A51 runs
+## 6. How we stop wasting slow phone runs
 
 - PC gate per slice: replay `stage0.rec` byte-identical (the folder `base`) and, for speed, the same replay **without** screenshots
   (they dominate the replay's time), `GE lists` ms from the `[perf]` lines, three runs, best of.
-- A51 only when a slice passed on the PC, with the success number written down beforehand (heavy-part new frames/s).
+- Slow phone only when a slice passed on the PC, with the success number written down beforehand (heavy-part new frames/s).
 - No test without a hypothesis that a number can refute.
 
 ## 7. Unknowns
 
-- Whether B reaches the size estimated: 12-18% is from the profile shares, not a measurement; the ring-copy surprise shows the A51 can differ from the arithmetic.
+- Whether B reaches the size estimated: 12-18% is from the profile shares, not a measurement; the ring-copy surprise shows the slow phone can differ from the arithmetic.
 - Whether the GPU limits at 60 new/s once the CPU is faster (the picture copy's fence wait grew from 0.45 to 2.4 ms as the game sped up, and `gpu_ms` is
   latency-contaminated). Only a faster CPU path will show it.
-- Mali-G72 and the Exynos 9611 only; other devices untested. Thermals over a long session are unmeasured.
+- One phone (Mali GPU) only; other devices untested. Thermals over a long session are unmeasured.
 - Estimates for C and D come from shares and from general experience with PGO, not from this code.
 
 ## 8. Slice B1 status (2026-12-21): coded, not built, not run
@@ -124,7 +124,7 @@ fallback is the tag `v1.01` (commit 35226b5).
 - **State changes on a small minority of draws.** `[perf]` windows of the replay (in --fast, 120 vblanks/s): 21.6k draws/s -> 8.6k state copies (40%); 25.1k -> 8.1k (32%);
   heavy windows 434k draws/s -> 42.5k copies (**9.8%**) and 219k -> 12.1k (**5.5%**). So 90-95% of the draws in the heavy part need no state work at all.
 - Speed on the PC: GE-list time per vblank 2.7 vs 2.8 ms and 2.1 vs 2.0 ms (new vs copy-all): inside the noise and the 0.1 ms print resolution. B1 alone is
-  not a measurable PC gain (a 1 KB copy is cheap on a desktop CPU); on the A51 it is untested. Its purpose is the serial and the dirty tracking B2 builds on.
+  not a measurable PC gain (a 1 KB copy is cheap on a desktop CPU); on the slow phone it is untested. Its purpose is the serial and the dirty tracking B2 builds on.
 - Consequence for B2: the per-draw state work in `submit_back` (pipeline key, pipeline lookup, viewport/scissor, 4x4 products, push constants, uniform comparisons,
   `DrawState`) is needed for 5-10% of the draws; B2 should remove it from the other 90-95%.
 
@@ -151,11 +151,11 @@ What it is: the renderer keeps, for the draw before, everything its state alone 
 - State cache: 191,225 hits, 5,593 misses, 5,849 not eligible per second (94% hits, 2.9% n/a) in the heavy windows.
 - GE-list time per draw (PC, heavy windows): B1+B2 off 0.897 us; B1 on 0.808 us (-10%); B1+B2 on 0.710 us (**-21% against both off**, B2 alone -12%).
   GE lists per vblank 2.60 -> 2.11 -> 1.80 ms. Two windows and one run each: indicative, not precise.
-- What it would mean on the A51 if it transferred fully: GE lists are ~42% of the game thread, so -21% of that is ~9% of the thread, about 40 -> 43-44 new frames/s.
-  The render worker showed a PC gain (15-20%) that did not reach the A51, so the A51 run is the check of how much of a per-draw CPU saving transfers.
-  Pass criterion written beforehand (A51 `clean`, Stage 0 heavy part): median new frames/s clearly above the 38-41 of 1.01, and `GE lists` per vblank below the 5.3-6.9 ms seen.
+- What it would mean on the slow phone if it transferred fully: GE lists are ~42% of the game thread, so -21% of that is ~9% of the thread, about 40 -> 43-44 new frames/s.
+  The render worker showed a PC gain (15-20%) that did not reach the slow phone, so the slow phone run is the check of how much of a per-draw CPU saving transfers.
+  Pass criterion written beforehand (slow phone `clean`, Stage 0 heavy part): median new frames/s clearly above the 38-41 of 1.01, and `GE lists` per vblank below the 5.3-6.9 ms seen.
 
-### B1+B2 on the A51 (Galaxy A51, same build, same route, 2026-12-21, measured): the PC gain did not transfer
+### B1+B2 on the slow phone (same build, same route, 2026-12-21, measured): the PC gain did not transfer
 Heavy part of Stage 0 (windows with 90k+ draws/s); `clean` = B1+B2 on (10 windows), `lean-off` = `ALJIBAXC_NO_STATE_CACHE=1 ALJIBAXC_GE_STATE_COPY_ALL=1` (7 windows).
 
 | | B1+B2 on | B1+B2 off |
@@ -166,46 +166,46 @@ Heavy part of Stage 0 (windows with 90k+ draws/s); `clean` = B1+B2 on (10 window
 | state copies/s | 2.6k-14k | 127k-155k |
 | state cache | 93-96% hits (first window 66%) | off |
 
-- The counters work as designed on the A51 (state copies down ~95%, cache hit rate as on the PC) and the pictures stay identical on the PC, but the speed gain is
+- The counters work as designed on the slow phone (state copies down ~95%, cache hit rate as on the PC) and the pictures stay identical on the PC, but the speed gain is
   about 3-4% (inside the window-to-window spread of 5.5-7.0 ms), not the 21% of the PC. Pass criterion ("clearly above 38-41 new frames/s") **not met**.
-- Second time a PC-measured CPU saving did not reach the A51 (the render worker was the first). Per-draw bookkeeping is therefore not what the A51 game thread waits for.
-  At 2.31 GHz (not clock-limited) 2.8 us per draw is ~6500 cycles against ~3000 on the PC, i.e. the A51 spends about twice the cycles on the same work.
-- Hypothesis, **not measured**: the A51's time per draw is dominated by memory stalls (cache refills from guest RAM and the decode, writes into the Vulkan vertex buffer),
+- Second time a PC-measured CPU saving did not reach the slow phone (the render worker was the first). Per-draw bookkeeping is therefore not what the slow phone game thread waits for.
+  At 2.31 GHz (not clock-limited) 2.8 us per draw is ~6500 cycles against ~3000 on the PC, i.e. the slow phone spends about twice the cycles on the same work.
+- Hypothesis, **not measured**: the slow phone's time per draw is dominated by memory stalls (cache refills from guest RAM and the decode, writes into the Vulkan vertex buffer),
   so removing instructions that run from L1 saves little. A hardware-counter run (`android_capture.ps1 -Test counters`: instructions per cycle, L1D/L2 refills, backend stalls)
   decides between "fewer instructions" (B3, sink trim, PGO) and "less memory traffic" (smaller vertex formats, fewer copies).
 - Stop rule: no further draw-path slice (B3, sink trim) before the counters say instructions are the limit. B1+B2 stay (correct, check-mode clean, small gain, no regression).
-- fps60's `hook_h1`/`hook_h2_extra` are ~20% of the game thread on the A51 (mprotect and snapshot copies, kernel work the PC replay does not show): slice C is the next candidate if the counters do not point at the draw path.
+- fps60's `hook_h1`/`hook_h2_extra` are ~20% of the game thread on the slow phone (mprotect and snapshot copies, kernel work the PC replay does not show): slice C is the next candidate if the counters do not point at the draw path.
 
-### A51 hardware counters (2026-12-21, B1+B2 build, Stage 0 slow part, whole game process, 3 x 6 s, measured)
+### Slow phone hardware counters (2026-12-21, B1+B2 build, Stage 0 slow part, whole game process, 3 x 6 s, measured)
 - ~2.04 G cycles/s (about one big core at 2.0-2.05 GHz), ~1.8-1.9 G instructions/s: **IPC 0.87-0.91** (CPI 1.10-1.15).
 - L1D: 4.86 G accesses, 1.67% miss. L2: 240 M accesses, 25% refill = 60.5 M refills in 6 s, **~5.3 L2 misses per 1000 instructions**. Bus accesses 29 M/s.
 - Branch misses 3.3 per 1000 instructions (~3% of cycles at ~11 cycles each).
 - `raw-stall-backend/frontend` count 0 (not implemented on this core); generic stall events are not supported.
 - Reading: an IPC near 0.9 on a Cortex-A73 (2-wide, peak 2) is ordinary for game code, not memory-starved (memory-bound code sits near 0.3-0.5). The hypothesis
-  "the A51 mostly waits for memory" is **not supported**; instruction count still matters.
-- So why did B1+B2 give 21% on the PC and ~3-4% on the A51? Most likely the removed work (whole-DrawCall copies, key/push assembly) is cheap in the clang -O2
-  Android build and expensive in the MSVC build; unmeasured. Consequence: **PC replay speed is not a proxy for the A51**, not even roughly; only A51 profiles decide.
-- Next by size, from the A51 profile: fps60 `hook_h1` + `hook_h2_extra` ~20% of the game thread (snapshot memcpy, mprotect, page faults: kernel work), slice C.
+  "the slow phone mostly waits for memory" is **not supported**; instruction count still matters.
+- So why did B1+B2 give 21% on the PC and ~3-4% on the slow phone? Most likely the removed work (whole-DrawCall copies, key/push assembly) is cheap in the clang -O2
+  Android build and expensive in the MSVC build; unmeasured. Consequence: **PC replay speed is not a proxy for the slow phone**, not even roughly; only slow phone profiles decide.
+- Next by size, from the slow phone profile: fps60 `hook_h1` + `hook_h2_extra` ~20% of the game thread (snapshot memcpy, mprotect, page faults: kernel work), slice C.
 
 ## 10. Slice C (fps60 hooks) analysed, 2026-12-21: small, and a larger lever found
 
-From the existing A51 call graph (`heavy`, 1.01-era build; percentages of all samples, the game thread is ~80% of them):
+From the existing slow phone call graph (`heavy`, 1.01-era build; percentages of all samples, the game thread is ~80% of them):
 - `hook_h1` 11.3% inclusive: self 3.2%, `memcpy` 2.2% (a fifth of it page faults in the kernel), `mprotect` 2.0%, the rest (<1.5% each)
   the per-frame analysis (`list_prims`, `list_2d`, `smooth_*`, `list_reads`, the 256 KiB `keep` copy). `hook_h2_extra` 7.9%: `list_draws` 3.2%
   (a fifth of that allocation), the rest small.
 - Correction: `hook_h1`'s `mprotect`/`memcpy` are the **restore** of the extra draw's snapshot. The "second snapshot" of the tick-animation redraw only
   runs with `ALJIBAXC_FPS60_TICK_ANIM` (off by default); PERFORMANCE.md is corrected.
 - What the snapshot costs: `begin()` and `restore()` each change the protection of all 24 MiB of user RAM (~6100 page-table entries, TLB flush) every
-  extra draw; the `[perf]` line measures both at ~0.5 ms per vblank (~1 ms of ~43 ms per game frame). Likely hidden extra, **unmeasured**: on the A51's
+  extra draw; the `[perf]` line measures both at ~0.5 ms per vblank (~1 ms of ~43 ms per game frame). Likely hidden extra, **unmeasured**: on the slow phone's
   kernel, making pages writable again with `mprotect` leaves them write-protected until first written, so each page the game writes afterwards takes a
   minor fault (the kernel share of `memcpy`, and `store32` in an older profile). No user-space way around it with page protection; userfaultfd write
   protection needs a newer kernel (already rejected in DECISIONS.md).
 - Conclusion: slice C is worth ~2-5% of the thread in several small pieces (snapshot, allocation, analysis passes), the same size class as B1+B2, which
-  gave ~3-4%. Small slices cannot add up to the ~23% needed at the rate they transfer to the A51.
+  gave ~3-4%. Small slices cannot add up to the ~23% needed at the rate they transfer to the slow phone.
 
 ### The larger lever: run GE lists asynchronously, as the PSP does (proposal, not designed or measured)
 - Today `sceGeListEnQueue` runs the whole list on the game thread (`ge_run_timed` in hle_av.cpp): ~42% of the game thread. On a PSP the GE runs
-  in parallel with the CPU, and the game only waits at `sceGuSync`/`sceGeDrawSync`. The A51 game thread uses ~1.2 of 8 cores (4 big).
+  in parallel with the CPU, and the game only waits at `sceGuSync`/`sceGeDrawSync`. The slow phone game thread uses ~1.2 of 8 cores (4 big).
 - Idea: the game thread hands the list (address, stall) to one GE thread that owns `YakumoVideo`/the renderer, and waits only where the PSP would wait
   (draw sync, list sync, reuse of the list buffer, present). Unlike the render worker (which copied ~1 KB per draw), nothing per draw crosses threads.
 - Potential: if the game thread's ~43 ms per game frame loses most of the ~18 ms of list work, both threads fit in 33 ms (60 new frames/s).
@@ -240,34 +240,34 @@ command word instead of ~1 KB per draw, with the guest-RAM reads (vertices, text
 plus our own hazards: the extra draw's snapshot/restore, `restore_shared`, block transfers into RAM (`set_transfer_sink`, rare in Stage 0),
 `write_back_frame` (VRAM only, outside the snapshot range), `present`/`flip` from the vblank hook, debug readbacks.
 
-**What the render worker run actually showed (re-read of the A51 log, heavy windows).** The worker fell up to **1751 of 2048** records behind,
+**What the render worker run actually showed (re-read of the slow phone log, heavy windows).** The worker fell up to **1751 of 2048** records behind,
 and the game thread's GE-list time per draw *rose* from ~2.8 us (clean) to ~3.5 us. The worker thread was never given a big core: the ADPF session
-(kernel.cpp) covers only the emulation thread, and nothing sets affinity. On this Exynos a new thread can stay on a Cortex-A53 (LITTLE), which
+(kernel.cpp) covers only the emulation thread, and nothing sets affinity. On this phone a new thread can stay on a Cortex-A53 (LITTLE), which
 would explain the lag but not the slower front (candidates: per-record copy, cache-line sharing between the two threads; unmeasured).
-**So the worker run did not test "a second big core helps"**; it is inconclusive about threading on the A51.
+**So the worker run did not test "a second big core helps"**; it is inconclusive about threading on the slow phone.
 
-**Next step (one A51 run, the existing build, no code change).** Prepare the `worker` test, reach the slow part, run `-Test cores` (prints
+**Next step (one slow phone run, the existing build, no code change).** Prepare the `worker` test, reach the slow part, run `-Test cores` (prints
 each thread's core, CPU use and clocks), then fetch. If the worker sits on cores 0-3 (LITTLE), placement is the first fix (add its thread to the
 ADPF session or pin it to cores 4-7 for a test), and the worker is re-measured before any larger threading design. If it already ran on a big
 core, threading the draw path is not worth more work on this device and the remaining options are compiler-level (D: PGO/LTO) and smaller cuts.
 
-### Worker placement check on the A51 (2026-12-21, measured, one `cores` sample in the slow part)
+### Worker placement check on the slow phone (2026-12-21, measured, one `cores` sample in the slow part)
 - Two threads named `Thread-3` (the worker inherits the game thread's name): one on core 4 (big, 2.31 GHz), one on **core 2 (LITTLE, 1.64 GHz)**,
   using ~38% of the other's CPU time (the script's absolute percentages are inflated by its own loop time; the ratio holds).
 - Heavy-part GE lists per draw with the worker: ~2.8-3.3 us (median ~3.0) against ~2.8 without; worker up to 1573 records behind; new frames 38-41/s:
   no gain, as before. Consistent with the worker running on a LITTLE core (unproven from one sample).
 - Change (test aid, worker stays opt-in): the worker names itself `AljibaXC-render` and limits itself to every core except the slowest cluster
-  (`cpuinfo_max_freq`; cores 4-7 on the A51; on one-cluster CPUs nothing changes). `ALJIBAXC_RENDER_THREAD_ANYCORE=1` turns that off.
+  (`cpuinfo_max_freq`; cores 4-7 on the slow phone; on one-cluster CPUs nothing changes). `ALJIBAXC_RENDER_THREAD_ANYCORE=1` turns that off.
   A shipped version should rather join the ADPF session (RESEARCH.md option 5) than pin.
 - Pass criterion for the re-run (written before it): heavy-part GE-list time per draw clearly below clean's 2.82 us, "behind max" far below 1500,
   and new frames/s median above clean's 40.9.
 
-### Worker on the fast cores: result (Galaxy A51, 2026-12-21, measured): fails; the draw path stays on one thread
+### Worker on the fast cores: result (slow phone, 2026-12-21, measured): fails; the draw path stays on one thread
 - Placement worked: log `[render-thread] limited to the 4 faster cores (above 1742000 kHz): ok`; `cores` sample in the slow part shows
   `AljibaXC-render` on core 5 (2.31 GHz) at about a third of the game thread's CPU time.
 - Heavy part (lines with >= 100k draws/s; GE lists ms x fps / draws): worker 3.23 us per draw median (3.07-3.79, 19 lines) against the clean
-  run's 2.80 (2.58-3.55, 10 lines; same method on a51-clean.log); new frames median 39.9 against 40.0; worker never full, behind max 794.
+  run's 2.80 (2.58-3.55, 10 lines; same method on the `clean` log); new frames median 39.9 against 40.0; worker never full, behind max 794.
 - Criterion: per-draw time worse (fail), behind max below 1500 (pass), new frames not above 40.9 (fail). The worker keeps up, but the game
   thread's half (decode + record copy + hand-over) costs more than the half it hands off; a fast second core does not help.
-- Decision: no further work on threading the draw path for the A51. The worker stays opt-in (`ALJIBAXC_RENDER_THREAD=1`) as a test aid;
+- Decision: no further work on threading the draw path for the slow phone. The worker stays opt-in (`ALJIBAXC_RENDER_THREAD=1`) as a test aid;
   next lever is the compiler side (option D: PGO/ThinLTO, `-fno-plt`, hidden visibility), then the small cuts (slice C, B3, sink trim).

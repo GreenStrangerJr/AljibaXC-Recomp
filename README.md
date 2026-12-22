@@ -59,7 +59,7 @@ Other versions are refused. Europe is the best tested; see
 | Platform | File | Needs |
 |---|---|---|
 | Windows | `AljibaXC-<version>-windows-x64.zip` | Windows 10 or 11, 64-bit, Vulkan |
-| Linux | `AljibaXC-<version>-linux-x86_64.tar.gz` | x86-64, glibc 2.31+, Vulkan (Steam Deck works) |
+| Linux | `AljibaXC-<version>-linux-x86_64.tar.gz` | x86-64, glibc 2.31+, Vulkan (tested on the Steam Deck OLED) |
 | Android | `AljibaXC-<version>-android-arm64.apk` | Android 10+, 64-bit ARM, Vulkan |
 
 Checksums are in each release's `SHA256SUMS.txt`. To build it yourself, see

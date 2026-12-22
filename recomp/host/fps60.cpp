@@ -92,7 +92,8 @@ namespace {
 // 3. Listed scenes only: MATRIX_TURN, TRAIL_PARKED, BALL_CORE, SHAFT_ORBS,
 //    KEEP_NEW_MODEL, BACKDROP, GLYPHS, LAST_AGE, SHOT_HOLD, RIDE_CAM, NODE_FLAGS,
 //    OWNER_FAR, BONE_ACCEL, NOTES_CRASH, PHOENIX_EXIT, TURTLE_SHELL,
-//    PHOENIX_LIFT.
+//    PHOENIX_LIFT, DRAGON_PATH, JUMP_SPLASH, FREEZE_HOLD, PLAYER_MIRROR, SNAKE_STOP,
+//    WHIRL_BONES, HIT_BURST.
 //
 // A correction's own switch, when set, wins (=1 turns one back on with the rest off).
 // Not corrections, so kept: the RAM snapshot and its restore (FULLCOPY, UNDO_JOURNAL,
@@ -120,6 +121,9 @@ constexpr BootAddr kFrameSubstep = kBase + 0x2EE488;      // 0 in tick 1, 1 in t
 constexpr BootAddr kListIndex = kBase + 0x2364A8, kListMain = kBase + 0x2EF840, kListKick = kBase + 0x2EF640;
 constexpr BootAddr kCamera = kBase + 0x2EF180;
 constexpr BootAddr kStage = kBase + 0x2EE484, kStageArea = kBase + 0x2EE47C;   // as debug_warp.cpp
+constexpr BootAddr kRunTimer = kBase + 0x2EE494, kGamePhase = kBase + 0x2EE46C;   // see world_stopped
+std::uint32_t g_timer_h1 = 0, g_timer_h1_prev = 0;   // g_run_timer at this real frame and the one before
+std::uint32_t g_player_unmirrored = 0;               // see keep_player_mirror
 namespace scenes = fps60_scenes;                            // layer 3: see fps60_scenes.hpp
 constexpr std::uint32_t kCameraSize = 0x470;
 // The field of view the projection is built from (radians), written once per real
@@ -1005,6 +1009,7 @@ std::vector<std::array<std::uint32_t, 3>> g_held_real_places;   // their places 
 std::vector<std::pair<std::array<std::uint32_t, 3>, std::array<std::uint32_t, 9>>> g_real_world;
 unsigned g_real_world_v = 0;
 unsigned g_held_models = 0, g_held_bone_blocks = 0;
+bool g_hold_all_bones = false;                             // this extra frame's bone pass is stopped (snake_stopped)
 bool g_hold_bones = false;                                 // the bone matrices after the last world matrix are a held model's
 // Local matrix (rows of 4, place in row 3) from a node's parts (+0x80 place, +0x90
 // quaternion x y z w, +0xA0 scale).
@@ -1452,6 +1457,7 @@ void mid_bone(const float *A, const float *B, float *M) {
 // it (the one half step that turns it by 69 degrees): a straight line between two curved real frames (report_000 b251, report_001 b259 of 2026-12-19).
 // That one node goes back to the real frame's values (after the bone pass: the body is still posed at
 // the half step, only the flame stays with the real frame's hand). ALJIBAXC_FPS60_CRASH_HAND=0: not.
+std::vector<std::array<float, 3>> g_burst_held;      // where this extra frame's held burst particles are (HIT_BURST)
 bool g_item_crash_frame = false;
 unsigned g_item_crash_records = 0;   // flame records of this pass that follow the whip (a crash has 100 and more)
 constexpr unsigned kCrashHandNode = 11, kRichterNodes = 20;
@@ -1644,6 +1650,32 @@ unsigned hold_off_path_models(psprecomp::Runtime &rt, const std::vector<NodeSnap
         }
     }
     return held;
+}
+// The giant skeleton in its cinematic (report_040): its whirlwind's motion has a key for every
+// real frame, between which its bones' turns do not follow their paths: the core, still in every
+// real frame, came out 20-70 units aside in the extra one, other bones 60-70% of the way. Each
+// bone's place is put half way to the next real pose, which the motion gives (g_probe_next); its
+// turn is kept. ALJIBAXC_FPS60_WHIRL_BONES=0: off.
+constexpr std::size_t kWhirlNodes = 48;
+bool whirl_model(std::uint32_t model, const std::vector<NodeSnap> &snaps) {
+    if (!scenes::on(scenes::kWhirlBones, corrections_on()) ||
+        std::find(g_ahead_now.begin(), g_ahead_now.end(), model) == g_ahead_now.end()) return false;
+    return std::size_t(std::count_if(snaps.begin(), snaps.end(), [&](const NodeSnap &n) { return n.model == model; })) == kWhirlNodes;
+}
+void whirl_bones(psprecomp::Runtime &rt, const std::vector<NodeSnap> &snaps) {
+    for (const std::uint32_t model : g_ahead_now) {
+        if (!whirl_model(model, snaps)) continue;
+        if (std::any_of(g_blend_jobs.begin(), g_blend_jobs.end(), [&](const BlendJob &j) { return j.model == model; })) continue;
+        for (const NodeSnap &n : snaps) {
+            const auto nx = g_probe_next.find(n.node);
+            if (n.model != model || n.code || nx == g_probe_next.end()) continue;
+            float a[3], b[3];
+            std::memcpy(a, n.bytes.data() + 0x120 - kNodeLo, sizeof a);
+            std::memcpy(b, nx->second.data() + 0x120 - kNodeLo, sizeof b);
+            for (std::uint32_t k = 0; k < 3u; k++) jstore_f(rt, n.node + 0x120u + 4u * k, 0.5f * (a[k] + b[k]));
+        }
+        scenes::acted(scenes::kWhirlBones, kernel().vcount());
+    }
 }
 // The held actors' world places once their world matrices are final (after the
 // attached actors are rebuilt), as the GE will get them.
@@ -1918,7 +1950,7 @@ std::vector<Draw3D> list_draws(psprecomp::Runtime &rt, std::uint32_t start, bool
     // With vertices (the mesh pass, every real and extra frame): its readers (mesh_index, the
     // TRACE_TEX dump) skip draws without vertices and never read the centre `c`, so those draws
     // are not kept and the centre is not worked out (it read up to 32 vertices of every draw,
-    // the biggest cost of this walk on the A51, 2026-12-21). `seen` counts every draw for the
+    // the biggest cost of this walk on the slow phone, 2026-12-21). `seen` counts every draw for the
     // 20000 limit as before, so the same draws are kept.
     std::size_t seen = 0;
     for (unsigned steps = 0; steps < 4000000u && seen < 20000; steps++) {
@@ -2432,6 +2464,14 @@ void smooth_meshes(psprecomp::Runtime &rt, std::uint32_t list) {
                         if (lag) before = &q;
                     }
                 }
+            }
+            // HIT_BURST: the whip burst's sparks stand still on their last age, they do not lag.
+            // Their mesh is a quad for each, about the particle's place.
+            if (lag && !g_burst_held.empty() && r.v.size() >= 4u) {
+                float c[3]{};
+                for (std::size_t j = 0; j < 4u; j++) for (int k = 0; k < 3; k++) c[k] += r.v[j].p[k] / 4.0f;
+                for (const auto &at : g_burst_held)
+                    if (std::fabs(at[0] - c[0]) < 2.0f && std::fabs(at[1] - c[1]) < 2.0f && std::fabs(at[2] - c[2]) < 2.0f) { lag = false; break; }
             }
             if (!ahead && !lag) continue;
             for (std::size_t j = 0; j < e.v.size(); j++) {
@@ -3370,6 +3410,77 @@ std::uint32_t phoenix_actor(psprecomp::Runtime &rt, std::uint32_t &held) {
     return 0;
 }
 
+// Maria's Dragon (TaskSubWeapon, +0x44 = 4; its actor at data +0x50), while it flies: ACTOR_POS
+// moved it half a step, but its re-animation takes the place from the base place (+0x10) again,
+// as the Phoenix's does (above), and the extra frame drew it where the real one had. The half
+// step is written there as well. 0: none. ALJIBAXC_FPS60_DRAGON_PATH=0: off.
+std::uint32_t dragon_actor(psprecomp::Runtime &rt) {
+    if (!scenes::on(scenes::kDragonPath, corrections_on())) return 0;
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x600u); ++i, t = m.load32(t + 4u)) {
+        if (m.load32(t) != kSubWeaponVtable || m.load32(t + 0x44u) != 4u) continue;
+        if (const std::uint32_t d = sub_weapon_data(m, t)) return d + 0x50u;
+    }
+    return 0;
+}
+
+// Maria in a cinematic (report_037): her draw (0x83394) sets her X scale (+0x120) to her facing
+// (0xFF878): -1 when the facing byte +0x400 is 0, unless +0x530 says not to mirror her. The
+// cinematic sets +0x530 in tick 1 only and the draw clears it, so the extra draw mirrored her, off
+// the screen. Facing 0 and a scale of +1 after the real draw mean it was set there: it is set for
+// the extra draw too. ALJIBAXC_FPS60_PLAYER_MIRROR=0: off.
+constexpr BootAddr kMariaVtable = kBase + 0x2ECB8Cu;             // TaskPlayer01
+std::uint32_t maria_object(psprecomp::Runtime &rt) {
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x600u); ++i, t = m.load32(t + 4u))
+        if (m.load32(t) == kMariaVtable) return t;
+    return 0;
+}
+void keep_player_mirror(psprecomp::Runtime &rt) {
+    if (!g_player_unmirrored || !scenes::on(scenes::kPlayerMirror, corrections_on())) return;
+    auto &m = rt.memory();
+    const std::uint32_t p = maria_object(rt);
+    if (p != g_player_unmirrored || (m.load32(p + 0x400u) & 0xFFu) != 0u) return;   // gone, or turned round in tick 2
+    jstore32(m, p + 0x530u, (m.load32(p + 0x530u) & ~0xFFu) | 1u);
+    scenes::acted(scenes::kPlayerMirror, kernel().vcount());
+}
+std::uint32_t player_unmirrored(psprecomp::Runtime &rt) {         // at H1, after the real draw
+    auto &m = rt.memory();
+    const std::uint32_t p = maria_object(rt);
+    return p && (m.load32(p + 0x400u) & 0xFFu) == 0u && load_f(rt, p + 0x120u) > 0.0f ? p : 0u;
+}
+
+// The skeleton snake (its task's vtable; state +0x48, actor +0xF4) lunges in state 8, its body
+// posed by code in tick 1. Tick 2 goes to state 9 when it has arrived: nothing moves from there
+// on, and the pose put on by half its last step was 19 units too far for one picture (report_041).
+// In that frame its bones stay as the real frame had them (the models returned), and the list's
+// bone pass, which does the same with the bone matrices, is stopped for the picture.
+// ALJIBAXC_FPS60_SNAKE_STOP=0: off.
+constexpr BootAddr kSnakeVtable = kBase + 0x2EC608u;
+std::vector<std::uint32_t> g_snakes_lunging;                      // at H1: the tasks in state 8
+void note_snakes(psprecomp::Runtime &rt) {
+    g_snakes_lunging.clear();
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x100u); ++i, t = m.load32(t + 4u))
+        if (m.load32(t) == kSnakeVtable && m.load32(t + 0x48u) == 8u) g_snakes_lunging.push_back(t);
+}
+std::vector<std::uint32_t> snake_stopped(psprecomp::Runtime &rt) {
+    std::vector<std::uint32_t> models;
+    if (g_snakes_lunging.empty() || !scenes::on(scenes::kSnakeStop, corrections_on())) return models;
+    auto &m = rt.memory();
+    for (const std::uint32_t t : g_snakes_lunging) {
+        if (!m.contains(t, 0x100u) || m.load32(t) != kSnakeVtable || m.load32(t + 0x48u) != 9u) continue;
+        const std::uint32_t a = m.load32(t + 0xF4u);
+        if (!a || !m.contains(a, 0x240u)) continue;
+        models.push_back(m.load32(a + 0x40u));
+        scenes::acted(scenes::kSnakeStop, kernel().vcount());
+    }
+    return models;
+}
+
 // Maria's Turtle (TaskSubWeapon): the models of the shell, which breaks into nine pieces when
 // thrown (+0x44 = 3; actor data +0x50) and comes together from eighteen in the Item Crash
 // (+0x44 = 11; actors data +0x2C0 and +0x530, its update is 0x11814C). Each piece is a node
@@ -3568,7 +3679,7 @@ bool tick_anim_redraw(psprecomp::Runtime &rt, AllegrexContext &c) {
 // It shows what a device could do at 30 (the work per game frame in the log) when 60 does not fit.
 // The game waits for the vblank, so a game frame whose work (two ticks, two draws, the snapshot, the
 // lists) takes longer than 33 ms slips to three vblanks or more: 20 game frames a second or less, in slow
-// motion, although the screen still shows 60 flips (a Galaxy A51 in Stage 0: ~43 ms of work). The work is
+// motion, although the screen still shows 60 flips (a slow phone in Stage 0: ~43 ms of work). The work is
 // measured from H1 to H1 minus the time the kernel idled (waiting for the vblank). When its average stays
 // above kShedMs the extra draw is dropped (the game runs at 30 fps, full speed); it is brought back when
 // the measured work at 30 times the ratio seen at the switch (what 60 cost over 30) fits under kResumeMs,
@@ -3636,6 +3747,11 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
     if (!g_phase_b) { blink_after_real_draw(rt); ++g_real_frame; }
     if (!g_phase_b) trace_tick2_h1(rt);
     if (!g_phase_b) trace_words(rt, "H1");
+    if (!g_phase_b) {
+        g_timer_h1_prev = g_timer_h1; g_timer_h1 = rt.memory().load32(kRunTimer);
+        g_player_unmirrored = player_unmirrored(rt);
+        note_snakes(rt);
+    }
     if (!g_phase_b) {
         // Mode 1: the game draws an extra frame. Mode 0 (hybrid): frames with 3D are
         // interpolated by the renderer; pure-2D screens (menus) get the extra frame.
@@ -4002,6 +4118,22 @@ void hook_h2(psprecomp::Runtime &rt, AllegrexContext &c) {
     hook_h2_extra(rt, c);
 }
 
+// The game has just stopped the world (Start, the boss orb, a collectible): g_run_timer counts
+// every tick the world runs and stands still while it is stopped. When it ran since the last real
+// frame but not in tick 2, the next real frame shows this one's poses again, and everything the
+// extra frame carries half a step on is past its stop for one picture (report_043). The real frame
+// is shown once more instead. Not in a cutscene (game phase 4): the timer stands there too, but
+// the actors go on. ALJIBAXC_FPS60_FREEZE_HOLD=0: off.
+bool world_stopped(psprecomp::Runtime &rt) {
+    if (!scenes::on(scenes::kFreezeHold, corrections_on())) return false;
+    auto &m = rt.memory();
+    const std::uint32_t phase = m.load32(kGamePhase);
+    if (m.load32(kRunTimer) != g_timer_h1 || g_timer_h1 == g_timer_h1_prev || phase == 4u) return false;
+    scenes::acted(scenes::kFreezeHold, kernel().vcount());
+    if (std::FILE *const ftf = frame_trace()) std::fprintf(ftf, "v%u the world stopped (game phase %u): the real frame again\n", kernel().vcount(), phase);
+    return true;
+}
+
 // The extra frame, once RAM is saved (and the camera's next place known).
 void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     OverheadTimer extra_timer;
@@ -4058,6 +4190,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     unsigned particles_moved = 0;
     g_cam_followers.clear();
     g_item_crash_frame = false;
+    g_burst_held.clear();
     g_item_crash_records = 0;
     {   // the effect region as tick 2 left it, before any change below
         const std::size_t n = (kAnimHi - kAnimLo) / 4;
@@ -4107,6 +4240,25 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 const std::uint32_t clock = kAnimLo + std::uint32_t(i) * 4;
                 jstore_f(rt, clock, g_anim_now[i] + anim_step);
                 if (!interp_particles || i < 0x70u / 4 || clock + 0x20u > kAnimHi) continue;
+                // The splash of Maria's double jump: records with +0x74 = 0x080000NN and +0x78 =
+                // 0x10002000, which the test below passes over. Each group steps every other tick,
+                // some in tick 1 (left where the real frame had them) and some in tick 2 (drawn
+                // where the next real frame has them): the sparkles moved in turns. Half way to
+                // tick 2's place, or half their last step on. ALJIBAXC_FPS60_JUMP_SPLASH=0: off.
+                if ((rt.memory().load32(clock + 4u) >> 8) == 0x080000u && rt.memory().load32(clock + 8u) == 0x10002000u) {
+                    if (!have_t2 || !scenes::on(scenes::kJumpSplash, corrections_on())) continue;
+                    const std::size_t j = i - 0x70u / 4;
+                    const bool in_tick2 = g_anim_t2[i] != g_anim_now[i];
+                    if (!in_tick2 && g_anim_prev[i] < 0.0f) continue;      // born at this real frame: no step yet
+                    for (std::size_t k = 0; k < 0x70u / 4; k++) {
+                        const float now = g_anim_now[j + k], step = in_tick2 ? g_anim_t2[j + k] - now : now - g_anim_prev[j + k];
+                        if (step == 0.0f || !(std::fabs(now) < 1e6f) || !(std::fabs(step) <= 64.0f)) continue;
+                        jstore_f(rt, clock - 0x70u + std::uint32_t(k) * 4, now + anim_step * step);
+                    }
+                    scenes::acted(scenes::kJumpSplash, kernel().vcount());
+                    ++particles_moved;
+                    continue;
+                }
                 // A particle record (layout seen in report_004, 007 and 008, whose pools sit
                 // at different offsets): +0x74 is 0xN00000NN (type, count), +0x84..+0x8F are
                 // zero. (Only +0x74 ending in 0x0005 missed the fireball's own glow layers.)
@@ -4117,11 +4269,18 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 // flared it for one in-between: the puffs beside the splash under Stage 3's
                 // stream (age alone held back: no change; nothing moved: gone). It is left
                 // as the game has it. ALJIBAXC_FPS60_LAST_AGE=0: off.
-                const std::uint32_t life = rt.memory().load32(clock + 4u) & 0xFFu;
-                const bool last_age = life != 0u && g_anim_now[i] + 1.0f == float(life) && scenes::on(scenes::kLastAge, corrections_on());
+                // The burst where Richter's whip hits (report_047) is three such types: at the
+                // age equal to its life the game draws each once more in the same place, so
+                // moving it on at the age before made the burst step back, then vanish.
+                // ALJIBAXC_FPS60_HIT_BURST=0: off.
+                const std::uint32_t kind = rt.memory().load32(clock + 4u), life = kind & 0xFFu;
+                const bool burst = kind == 0x20000003u || kind == 0x20000004u || kind == 0x70000007u;
+                const scenes::Fix age_fix = burst && scenes::on(scenes::kHitBurst, corrections_on()) ? scenes::kHitBurst : scenes::kLastAge;
+                const bool last_age = life != 0u && g_anim_now[i] + 1.0f == float(life) && scenes::on(age_fix, corrections_on());
                 if (last_age) {
                     jstore_f(rt, clock, g_anim_now[i]);
-                    scenes::acted(scenes::kLastAge, kernel().vcount());
+                    scenes::acted(age_fix, kernel().vcount());
+                    if (age_fix == scenes::kHitBurst) g_burst_held.push_back({g_anim_now[i - 0x70u / 4], g_anim_now[i - 0x70u / 4 + 1], g_anim_now[i - 0x70u / 4 + 2]});
                 }
                 const bool type3 = (rt.memory().load32(clock + 4u) >> 28) == 3u;   // see above
                 // Born at this real frame (clock -1 -> 0): at the frame before, the record
@@ -4601,7 +4760,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         }
     }
     for (int k = 0; k < 3; k++) g_cam_drawn_step[k] = load_f(rt, kCamVecs[1] + std::uint32_t(k) * 4) - g_cam_now[1][k];
-    g_repeat_real = cut_in_tick2;
+    g_repeat_real = cut_in_tick2 || world_stopped(rt);
     g_hold_cut = cut_in_tick2 || cut_in_tick1;
     g_new_shot = cut_in_tick1 && !cut_in_tick2;
     place_stopwatch(rt);
@@ -4656,9 +4815,16 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         g_held_places.clear(); g_held_actors.clear();
         std::uint32_t phoenix_held = 0;
         const std::uint32_t phoenix = phoenix_actor(rt, phoenix_held);
+        const std::uint32_t dragon = dragon_actor(rt);
         if (reanim && actor_pos)
             for (const std::uint32_t a : all) {
                 auto it = g_pos.find(a);
+                if (it == g_pos.end() && a == dragon) {            // just thrown: its first step is known one frame sooner
+                    PosHistory &first = g_pos[a];
+                    for (int k = 0; k < 3; k++) first.now[k] = load_f(rt, a + 0x90 + std::uint32_t(k) * 4);
+                    first.frames = 1;
+                    continue;
+                }
                 if (it == g_pos.end() || it->second.frames < 2 || !m.contains(a, 0x240u)) continue;
                 PosHistory &h = it->second;
                 const std::uint32_t flags = m.load32(a + 0x130);
@@ -4676,7 +4842,10 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                     if (!same) h.tick2_moves = true;
                     const bool flight = a == phoenix && h.tick2_moves;   // its path waits for tick 1: carried on whatever tick 2 did
                     if (flight) same = true;
-                    if (h.tick2_moves && !flight) {
+                    // The Dragon's actor lies at the same address at every throw: put in place in a
+                    // tick 2 once, it counted as moved by tick 2 in all later flights (report_044).
+                    const bool thrown = a == dragon && same;
+                    if (h.tick2_moves && !flight && !thrown) {
                         std::array<std::uint32_t, 3> p;
                         for (int k = 0; k < 3; k++) p[std::size_t(k)] = (std::bit_cast<std::uint32_t>(cur[k]) >> 8) & 0xFFFFFFu;
                         g_tick2_places.push_back(p);
@@ -4689,11 +4858,12 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 // stage 0 session: a few units of random offset every real frame): steps
                 // that turn by more than 60 degrees are not carried on, the extra frame
                 // made the shake twice as wide. Starting to move (no step before) is.
-                if (h.frames >= 3 && e2 > 0.0f && dot < 0.5f * std::sqrt(d2 * e2)) continue;
+                const bool new_throw = a == dragon && e2 > 200.0f * 200.0f;   // its step before was the last throw's
+                if (h.frames >= 3 && e2 > 0.0f && !new_throw && dot < 0.5f * std::sqrt(d2 * e2)) continue;
                 for (int k = 0; k < 3; k++) jstore_f(rt, a + 0x90 + std::uint32_t(k) * 4, h.now[k] + (h.now[k] - h.prev[k]) * 0.5f);
-                if (a == phoenix) {                                // see phoenix_actor
+                if (a == phoenix || a == dragon) {                 // see phoenix_actor, dragon_actor
                     for (std::uint32_t k = 0; k < 3u; k++) jstore_f(rt, a + 0x10 + k * 4, load_f(rt, a + 0x10 + k * 4) + load_f(rt, a + 0x90 + k * 4) - cur[k]);
-                    scenes::acted(scenes::kPhoenixExit, kernel().vcount());
+                    scenes::acted(a == phoenix ? scenes::kPhoenixExit : scenes::kDragonPath, kernel().vcount());
                 }
                 ++placed;
                 if (ftf) ft_actor(rt, 'p', a, true);
@@ -4797,6 +4967,9 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     // Actors not re-posed (posed by other code: Richter's cape in the cart cutscene,
     // a dying enemy): all their nodes are extrapolated from their last two real
     // frames. ALJIBAXC_FPS60_EXTRAPOLATE=0: they keep the real frame's pose.
+    keep_player_mirror(rt);
+    const std::vector<std::uint32_t> stopped = snake_stopped(rt);
+    g_hold_all_bones = !stopped.empty();
     const std::vector<std::uint32_t> shells = turtle_shells(rt);
     for (const std::uint32_t model : shells) {
         checks->push_back({kLibBones, {model, 0, 0, 0}});
@@ -4832,7 +5005,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         }
         for (const std::uint32_t pm : g_parent_models) richter_models->push_back(pm);
     }
-    auto finish = [&rt, log_now, run_draw, probe, probe_actors, snaps, trace_nodes, attached_calls, model_steps, richter_models](AllegrexContext &ctx, std::uint32_t) {
+    auto finish = [&rt, log_now, run_draw, probe, probe_actors, snaps, trace_nodes, attached_calls, model_steps, richter_models, stopped](AllegrexContext &ctx, std::uint32_t) {
         // Node flag 0x20000000 as the real frame has it (kNodeFlags, fps60_scenes.hpp).
         if (scenes::on(scenes::kNodeFlags, corrections_on())) {
             auto &m = rt.memory();
@@ -4920,6 +5093,18 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         if (!g_ahead_list.empty()) {
             for (const std::uint32_t model : g_ahead_list) {
                 bool jump = false, all_prev = true;
+                // WHIRL_BONES: how far the model's fastest bone went in its last step. In a whirl of
+                // bones flying hundreds of units a picture, a half step within that is no cut.
+                double fastest = 0;
+                if (scenes::on(scenes::kWhirlBones, corrections_on()))
+                    for (const NodeSnap &n : *snaps) {
+                        const auto prev = g_node_prev.find(n.node);
+                        if (n.model != model || prev == g_node_prev.end() || prev->second.model != model) continue;
+                        float r[3], o[3];
+                        std::memcpy(r, n.bytes.data() + 0x120 - kNodeLo, sizeof r);
+                        std::memcpy(o, prev->second.bytes.data() + 0x120 - kNodeLo, sizeof o);
+                        fastest = std::max(fastest, std::sqrt(double(r[0] - o[0]) * (r[0] - o[0]) + double(r[1] - o[1]) * (r[1] - o[1]) + double(r[2] - o[2]) * (r[2] - o[2])));
+                    }
                 double ch[3] = {0, 0, 0}, cl[3] = {0, 0, 0};
                 unsigned count = 0;
                 for (const NodeSnap &n : *snaps) {
@@ -4938,7 +5123,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                     }
                     ++count;
                     half = std::sqrt(half); last = has_prev ? std::sqrt(last) : 0.0;
-                    if (!std::isfinite(half) || half > 4.0 * last + 30.0) jump = true;
+                    if (!std::isfinite(half) || (half > 4.0 * last + 30.0 && half > 0.75 * fastest)) jump = true;
                 }
                 if (!jump && all_prev && count) {
                     double dot = 0, hh = 0, ll = 0;
@@ -4962,7 +5147,8 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
             ++code;
             std::array<std::uint8_t, kNodeHi - kNodeLo> out = n.bytes;
             auto prev = g_node_prev.find(n.node);
-            if (extrapolate && prev != g_node_prev.end() && prev->second.model == n.model) {
+            if (extrapolate && prev != g_node_prev.end() && prev->second.model == n.model &&
+                std::find(stopped.begin(), stopped.end(), n.model) == stopped.end()) {
                 // Component by component: one that jumped (or is not a number) keeps
                 // A(n). (A whole node used to keep A(n) for one such component: run
                 // "stage0", Richter's nodes 10 and 19 lagged in every extra frame.)
@@ -5131,7 +5317,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 float e[48];
                 for (unsigned k = 0; k < 48; k++) e[k] = load_f(rt, n.node + kNodeLo + k * 4u);
                 double hs = 0;
-                if (history_dev(n, e, hs) <= 0.0) continue;
+                if (history_dev(n, e, hs) <= 0.0 && !whirl_model(n.model, *snaps)) continue;
                 for (const auto &ms : *model_steps)
                     if (ms.first == n.model) {
                         probe_models->push_back(n.model);
@@ -5156,6 +5342,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 rt.memory().copy_in(sn.first + kNodeLo, std::span<const std::uint8_t>(sn.second.data(), sn.second.size()));
             }
             g_held_models = hold_off_path_models(rt, *snaps);
+            whirl_bones(rt, *snaps);
             item_crash_hand(rt, *snaps);
             g_probe_next.clear();
             g_ahead_now.clear();
@@ -5219,11 +5406,19 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         std::array<std::uint8_t, kNodeHi - kNodeLo> now{};
         rt.memory().copy_out(n.node + kNodeLo, std::span<std::uint8_t>(now.data(), now.size()));
         if (ahead_exact) return std::memcmp(now.data(), n.bytes.data(), now.size()) != 0;
+        // WHIRL_BONES: a place near 0 that comes from numbers of thousands (the bone's distance)
+        // is rounded as they are: 0.0005 off, the giant skeleton's bones counted as code-posed.
+        float far = 1.0f;
+        if (scenes::on(scenes::kWhirlBones, corrections_on()))
+            for (std::size_t o = 0x120 - kNodeLo; o < 0x12C - kNodeLo; o += 4) {
+                float a; std::memcpy(&a, n.bytes.data() + o, 4);
+                if (std::isfinite(a)) far = std::max(far, std::fabs(a));
+            }
         for (std::size_t o = 0; o + 4 <= now.size(); o += 4) {
             if (std::memcmp(now.data() + o, n.bytes.data() + o, 4) == 0) continue;
             float a, b; std::memcpy(&a, now.data() + o, 4); std::memcpy(&b, n.bytes.data() + o, 4);
             if (!std::isfinite(a) || !std::isfinite(b)) return true;
-            if (std::fabs(a - b) > 4.0f * FLT_EPSILON * std::max({1.0f, std::fabs(a), std::fabs(b)})) return true;
+            if (std::fabs(a - b) > 4.0f * FLT_EPSILON * std::max({far, std::fabs(a), std::fabs(b)})) return true;
         }
         return false;
     };
@@ -5526,8 +5721,8 @@ bool fps60_drawing_extra() { return g_drawing_extra; }
 // alone: on along the curve while they move smoothly, held where the last one drew them
 // when they stop, start to turn sharply or jump. ALJIBAXC_FPS60_SHAFT_ORBS=0: left.
 bool fps60_shaft_orb(std::uint32_t texture, const float at[3], bool extra, float out[3]) {
-    constexpr std::uint32_t kOrbTexture = 0x0977AA40u;
-    if (texture != kOrbTexture || !g_frame_at_60 || !scenes::on(scenes::kShaftOrbs, corrections_on()) || at[0] < 1000.0f)
+    constexpr std::uint32_t kOrbTexture = 0x0977AA40u, kOrbTextureMaria = 0x09829480u;   // loaded elsewhere with Maria (report_045)
+    if ((texture != kOrbTexture && texture != kOrbTextureMaria) || !g_frame_at_60 || !scenes::on(scenes::kShaftOrbs, corrections_on()) || at[0] < 1000.0f)
         return false;
     struct Frame { unsigned frame{}, n{}; float p[4][3]{}; };
     static Frame hist[3];                       // this real frame's orbs, and the two before
@@ -5876,6 +6071,7 @@ void fps60_bone_block(std::uint32_t index, const std::uint32_t *in, std::uint32_
     }
     if (trace) ++n_extra;
     if (mode == 0 || (mode < 0 && !code_posed_drawn())) return;
+    if (g_hold_all_bones) return;
     if (!g_hold_bones && g_late_bones && n % 12u == 0u && late_bones(words, index, n, v, out, true)) return;
     if (g_hold_bones) {
         ++g_held_bone_blocks;

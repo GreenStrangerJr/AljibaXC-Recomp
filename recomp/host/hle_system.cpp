@@ -184,6 +184,7 @@ constexpr std::size_t kSaveVoice = 0x25;
 int g_save_voice = -1;
 int g_dxc_voice = -1;
 unsigned g_saves_written = 0;
+constexpr BootAddr kMainGameSave = 0x08B7411Cu;   // the save as BOOT.BIN holds and writes it (0x37011C)
 
 void savedata(Runtime &rt, std::uint32_t p) {
     auto &m = rt.memory();
@@ -217,6 +218,9 @@ void savedata(Runtime &rt, std::uint32_t p) {
         std::vector<std::uint8_t> d(size);
         m.copy_out(buf, std::span<std::uint8_t>(d.data(), size));
         if (g_save_voice >= 0 && g_dxc_voice >= 0 && d.size() > kSaveVoice) d[kSaveVoice] = std::uint8_t(g_dxc_voice);
+        if (buf == std::uint32_t(kMainGameSave) && d.size() >= kSaveExtras + kSaveExtraCount)   // UNLOCK GAMES is not kept
+            for (std::uint32_t i = 0; i < kSaveExtraCount; ++i)
+                if (d[kSaveExtras + i] == kUnlockedByCheat) d[kSaveExtras + i] = 0;
         // As the PSP and PPSSPP write it: with the game's key, the data file is
         // encrypted and PARAM.SFO carries its hash and its own (signed) hashes,
         // so the save works there too. ALJIBAXC_SAVE_PLAIN=1: plaintext, as before.

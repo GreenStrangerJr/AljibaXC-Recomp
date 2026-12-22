@@ -295,7 +295,9 @@ std::uint32_t cap_transform_texture() {
     return texture;
 }
 struct CapGroup { DebugDraw d; double s[2] = {0, 0}; unsigned sn = 0; double w[3] = {0, 0, 0}; unsigned wn = 0; std::vector<float> pts; };
-constexpr unsigned kCapSamples = 16;          // vertices per draw written out (the same ones in every frame)
+// Vertices per draw written out (the same ones in every frame); ALJIBAXC_DRAWCAP_SAMPLES=n: more, for
+// a model whose first pieces do not speak for the rest.
+const unsigned kCapSamples = [] { const char *e = std::getenv("ALJIBAXC_DRAWCAP_SAMPLES"); return e ? std::clamp(unsigned(std::atoi(e)), 1u, 4096u) : 16u; }();
 // A vertex counts as on screen when it lands within a screen's width or height of
 // the screen (vertices near the camera's plane would otherwise dominate).
 bool cap_visible(const float s[2]) { return s[0] > -480.0f && s[0] < 960.0f && s[1] > -272.0f && s[1] < 544.0f; }

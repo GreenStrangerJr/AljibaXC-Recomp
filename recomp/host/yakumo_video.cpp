@@ -213,7 +213,7 @@ void YakumoVideo::handle_event(const void *sdl_event) {
 void YakumoVideo::ge_command(std::uint32_t pc, std::uint32_t cmd, std::uint32_t data) {
     if (!ready_) return;
     // No clock read here: this runs for every GE command (thousands per frame). Timing it
-    // per command was 3 steady_clock reads each, 62% of the game thread on a Galaxy A51
+    // per command was 3 steady_clock reads each, 62% of the game thread on a slow phone
     // in Stage 0 (1.01; a system call there), and a counter read (cntvct_el0) each still
     // cost ~29% (profile, 1.02 test build). The list work is timed per run instead:
     // ge_run_begin/ge_run_end.
@@ -488,7 +488,7 @@ void YakumoVideo::present(std::uint32_t fb, std::uint32_t width, std::uint32_t f
         renderer_->present_due();                           // an in-between frame, when one is due
     } else {
         // A vblank with nothing new: no list ran and the game did not flip. Making this present
-        // again drew and submitted the same picture; on a Galaxy A51 that was ~7 ms each, most of the
+        // again drew and submitted the same picture; on a slow phone that was ~7 ms each, most of the
         // vblanks while Stage 0 ran at ~15 new frames a second (1.01). Android skips it unless the
         // renderer needs it (an overlay, a window change, 250 ms without one).
         // ALJIBAXC_REPEAT_PRESENT=1 keeps every present, =0 skips them on any platform.

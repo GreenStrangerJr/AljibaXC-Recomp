@@ -690,8 +690,8 @@ the save (per stage, reset on loading).
 
 - Android dots/lines along sprites (Adreno): the texel-edge nudge in
   `ge.frag` broke sharp bilinear; skipped for sharp bilinear, and whole-number
-  magnification snaps each pixel to its own texel centre. Fixed on the Odin 3
-  (Snapdragon 8 Elite): the user reports them gone at all settings (2026-11).
+  magnification snaps each pixel to its own texel centre. Fixed on a fast handheld
+  (Adreno GPU): the user reports them gone at all settings (2026-11).
 - SotN/Rondo wallpaper TYPE 7 (black): the backdrop hook alone did not change
   the picture; serving the wallpaper TIM2 files blackened from `hle_io.cpp` did.
 
@@ -1177,9 +1177,9 @@ Not fixed. Replay of the recording matched at every change; findings so far:
   Pieces attached to the soldier (actors with it as parent) are delayed too, untested: none
   was on screen in either replay. The exact f101 was not reproduced.
 
-## 2026-12 Galaxy A51 (Mali-G72, Exynos 9611): where the time goes and what the sources allow
+## 2026-12 slow phone (Mali GPU): where the time goes and what the sources allow
 
-Evidence: A51 captures of 2026-12-20/21 (frame-pointer call graph, 32.8k samples, Stage 0 heavy part, EU, 60 fps mode,
+Evidence: slow phone captures of 2026-12-20/21 (frame-pointer call graph, 32.8k samples, Stage 0 heavy part, EU, 60 fps mode,
 gpu_res 2) plus sources read on 2026-12-21. Percentages are shares of the game thread unless stated.
 
 **Where the time goes (measured).**
@@ -1200,7 +1200,7 @@ gpu_res 2) plus sources read on 2026-12-21. Percentages are shares of the game t
   avoid `vkWaitForFences` in the frame loop (use `vkGetFenceStatus`); LOAD_OP_DONT_CARE/CLEAR, STORE_OP_DONT_CARE;
   positions in a separate buffer, 16-bit attributes, no attribute crossing 4-byte boundaries; avoid secondary command
   buffers. No CPU, thermal or GOS content on those pages. Our renderer already merges draws into groups and polls fences;
-  it uses MAILBOX with 3 images on the A51 (FIFO is a setting: a one-run test).
+  it uses MAILBOX with 3 images on the slow phone (FIFO is a setting: a one-run test).
 - Arm (blog posts only; the Mali Best Practices guide body could not be fetched): Bifrost's IDVS splits position and
   non-position vertex shading; barrier advice in the 2026 post covers Valhall/CSF only, not Bifrost. GPU-side tuning is
   not the wall here (`res1` test: no change).
@@ -1212,17 +1212,17 @@ gpu_res 2) plus sources read on 2026-12-21. Percentages are shares of the game t
   vkQueueSubmit/vkQueuePresent per the source summary, not read verbatim); GE processing and decoding stay on the emulator
   thread. So PPSSPP does not parallelise the GE front end either.
 - Android ADPF (developer.android.com/games/optimize/adpf/performance-hint-api): Java `PerformanceHintManager` API 31,
-  NDK `APerformanceHint_*` API 33 (A51's last Android is 13: available); session per thread group, report actual duration
+  NDK `APerformanceHint_*` API 33 (slow phone's last Android is 13: available); session per thread group, report actual duration
   each cycle; Google advises against pinning threads (the OS picks cores). Our `android_performance.cpp` already implements
   a session for the game thread but it is dormant: `report_frame_work` runs only with ALJIBAXC_PERFORMANCE_HINT=1 and its
-  target is 25 ms (a 30 fps value). Clocks are already at maximum on the A51, so little gain is expected there.
+  target is 25 ms (a 30 fps value). Clocks are already at maximum on the slow phone, so little gain is expected there.
 - NDK PGO guide + AGDE PGO overview: instrumented build with `-fprofile-generate`, write the profile explicitly
   (`__llvm_profile_set_filename`, `__llvm_profile_write_file`; atexit does not run on Android), `llvm-profdata merge`, then
   `-fprofile-use=`; the same NDK for clang and llvm-profdata; regenerate after big code changes; Google's own figure is a
   "very conservative" ~5% lower CPU cost in key threads; instrumented builds run much slower. ThinLTO: `-flto=thin` in
   compile and link (lld); whether non-LTO objects (our AOT units) link in is not stated on the page.
-- Samsung GOS throttling reports concern the S21/S22 (Exynos 2100/2200); nothing found for the A51. Long-session
-  (15+ minute) thermal behaviour of the A51 is unmeasured here.
+- Samsung GOS throttling reports concern the S21/S22 (Exynos 2100/2200); nothing found for the slow phone. Long-session
+  (15+ minute) thermal behaviour of the slow phone is unmeasured here.
 
 **Current build:** `Release` under the NDK toolchain, -O2 (+ -g), no LTO/PGO/visibility flags (PLT calls to `GuestMemory`
 were ~1.7% in the profile). About 85% of the thread is host C++, so a build-level gain applies to nearly all of it.
@@ -1283,9 +1283,9 @@ DecodePool (background texture decode), pipeline cache, frames in flight, pre-ro
   runtime.hpp). They touch the game's own code (~15% of the thread) and every guest store. Cost: write-watch diagnostics
   (ALJIBAXC_TRACE_WRITE_*) unavailable in that build; every AOT unit rebuilds. Gain unmeasured. Not checked: that nothing
   non-diagnostic uses write watch (only the include in fps60.cpp was found).
-- Not checked: our default present mode on the A51 (MAILBOX, 3 images measured) against Yakumo's FIFO default.
+- Not checked: our default present mode on the slow phone (MAILBOX, 3 images measured) against Yakumo's FIFO default.
 
-UPDATE 2026-12-21 (counters, A51 Stage 0): no block transfers, one forced wait per new frame (the picture copy), so a
+UPDATE 2026-12-21 (counters, slow phone Stage 0): no block transfers, one forced wait per new frame (the picture copy), so a
 render worker would rarely need draining. But the load is ~2900 GE draws per new frame of ~7 vertices each, ~2.5-3 us per
 draw all-in. New option 3b: batch consecutive PRIMs with unchanged state in `GeState::draw_primitive` into one DrawCall
 (PPSSPP's deferred draws), so decode, cull, the DrawCall's four 64-byte matrices, its `std::vector<Vertex>` and `submit`
@@ -1311,7 +1311,7 @@ The old perf-base log's [render-split]/[stalls] (lists = decode + draw(host, tex
 1.01-era build (per-command clock reads) and does not apply; a new -Test perf-base run on the current build gives the split.
 
 ## 2026-12-21 Crackling music on Windows (first seen), and a test plan for later
-Observed (user, RTX 3080 Ti, 1.01 build, WASAPI 44100 Hz / 441-frame buffer, render 2400x1360): while recording a run
+Observed (user, desktop GPU, 1.01 build, WASAPI 44100 Hz / 441-frame buffer, render 2400x1360): while recording a run
 (`--record`), the music crackled in the load-save menu; sound effects sounded fine. First time on PC; the same sound as on
 Android. Checked so far, read-only:
 - The recording's log (`ALJIBAXC_PERF=log`): no `ran dry` events, no `took nothing ... dropped` lines, game frames 0.7-5 ms at
@@ -1410,6 +1410,53 @@ Numbers are of the drawn pictures: an extra frame's place against the middle of 
 - The Stage 2' skeleton's sword trail (report_022): three slashes of this recording are clean but for a thin strip below the sword in
   the first extra picture after it stops. The user sees it fixed. Which change did it is not known.
 
+### 2026-12-22 Maria, second round (reports 037-043; recording rec-maria-bugs-20261222-183336, Linux replays)
+Game state matched the recording in every replay. "Off" = an extra frame's place against the middle of the real frames around it.
+- Dracula cinematic (stage 12 area 101), Maria gone in every extra frame: her draw (0x83394, vtable +0x30 = 0xFF878) sets her X scale
+  (object +0x120) to her facing, -1 when the byte +0x400 is 0 unless the byte +0x530 is set; it clears +0x530 at its end (0x83680).
+  The cinematic sets +0x530 in tick 1 only, so the extra draw mirrored her about x = 0. PLAYER_MIRROR. Maria is TaskPlayer01, vtable
+  0x2ECB8C; player00_object finds Richter only.
+- Double jump: the splash's particles (record +0x74 = 0x080000NN, +0x78 = 0x10002000) were passed over by the particle layout test.
+  Each group steps every other tick, one in tick 1 and one in tick 2, so they moved in turns. JUMP_SPLASH. Richter's effects use the
+  same records (stage 6 area 60): 0.42 -> 0.36 px off there.
+- Pause, boss orb, collectible: g_run_timer (0x2EE494) counts each tick the world runs. Stopped in tick 2, everything put half a step on
+  went past its stop for one picture. FREEZE_HOLD shows the real frame again. Game phases (0x2EE46C) seen: 2 playing, 3 pause,
+  4 cutscene (the timer stands but the actors move: not held), 6 and 10 leaving; 5, 7, 8, 9 around cutscenes.
+- Dragon: same fault as the Phoenix's flight (base place +0x10). DRAGON_PATH: 2-4.4 px off -> 0.8 at most, but for the first picture of a
+  flight and a turn.
+- Skeleton snake (task vtable 0x2EC608, state +0x48, actor +0xF4): lunges in state 8, posed by code in tick 1; tick 2 sets state 9 when it
+  has arrived. Its nodes AND the list's bone pass each put it half a step on. SNAKE_STOP stops both for that picture.
+- Giant skeleton's whirlwind (stage 2 area 17; model of 48 nodes, drawn one step ahead), three faults: (1) the step-ahead check compared
+  places near 0 with a rounding of 1, though they come from numbers of ~4000: 0.0005 off, bones counted as code-posed and, flying
+  200-470 units a real frame, held as jumps (over 100); (2) one still bone tripped the jump guard for the whole model; (3) the motion has a
+  key per real frame whose parents' turns cancel out at the keys only: between them the still core moved 20-70 units and other bones
+  stood at 60-70% of the way. WHIRL_BONES puts each bone's place half way to the next real pose, which the motion gives. 512 points of
+  its mesh: up to 84 of ~200 moving points off -> none in the second shot, at most 10 in the first.
+- The fish in the giant skeleton's arena (report_039) is drawn the same in the real frames: not a 60 fps fault. See the next section.
+- ALJIBAXC_DRAWCAP_SAMPLES=n (1-4096, default 16): points sampled per draw by the draw capture; 512 for a mesh of many bones.
+
+### 2026-12-22 Third round (reports 044-047; recordings rec-maria-fixes and rec-whip-shaft, Linux replays)
+- Dragon, choppy again (report_044): DRAGON_PATH switched itself off after a throw, because the thrown actor has the same address each
+  time and "tick 2 moves it" was remembered from the throw before. Now judged per throw; the 60-degree shake test skips the jump back to
+  Maria. 270 of 289 in-between pictures 0.35-0.65 of the way; the rest are a throw's first picture and turns.
+- Shaft's orbs as Maria (report_045): their texture is loaded at 09829480, not 0977AA40, so SHAFT_ORBS did not know them. Over 1 unit off:
+  108 of 160 -> 3 (at most 16.6 -> 13.4, one picture at v7156). Nothing in Richter's capture (v17140-17460) uses 09829480.
+- Whip hit burst (report_047 b283): record types 20000003, 20000004 and 70000007 (+0x74, low byte = life). At age = life the game draws a
+  record once more in the same place, then it is gone; the extra frame at age life-1 had moved it half a step on, so it stepped back.
+  In a replay, of 3292 records past age life-1 (all types), 2962 stood still, 330 were reborn, none moved. HIT_BURST holds these three.
+  Holding the record was not enough: the mesh pass (MESH) took the sparks, still after a steady flight, for a mesh that lags and carried
+  them on itself, so held particles are named to it (g_burst_held). Replays of stages 2 and 4: the last three pictures are identical.
+
+### 2026-12-22 The fish in the golden skeleton's arena (report_039): sine precision
+- Two TaskObjects (kind +0xA0 = 0x47, update 0x1353D8) made at x 375 and 262.5 in stage 2 area 17. They swim 750 units, then turn
+  0x3DB2B8C3 rad (5 degrees) a tick until int(heading + 0.1) % 180 == 0, the heading read back from the axes at actor +0xA0.
+- With the PC's exact sines 36 steps end a hair past 180, read back as -179.99, so int() gives -179: it turns a full 360 and swims on:
+  homes 375 -> 1880 by v6000 -> 2635 by v6607, into the arena. Simulated: exact sines 72 steps, a sine two bits shorter 36 (it turns back).
+  That the PSP's sine rounds that way is inferred, not measured; PPSSPP was not compared.
+- Fix (game_fixes.cpp, `ALJIBAXC_FISH_TURN=0`: off; at 30 and 60 fps): a turning fish is kept 0.02 degrees short of its step. Replay: at
+  v6607 the homes are 370 and 257.5, the fish stay within x 208-1190, no fish in the arena pictures looked at; state matched to v7190.
+  This changes the game's own state, unlike the 60 fps corrections.
+
 ## 2026-12-22 Text language (European BOOT.BIN, read from the code; not run yet)
 - game_init (0x29350) reads the PSP system language once (sceUtilityGetSystemParamInt 8): 2 fr, 3 sp, 4 ge, 5 it kept, all
   else 1 English, into g_language (0x2EE464) and g_language2 (0x2EE468, the save dialogs). About 50 places read it, and
@@ -1428,3 +1475,35 @@ Numbers are of the drawn pictures: an extra frame's place against the middle of 
   Spanish): some rows a pixel off, corrected by dy; render_save_line did not apply dy before.
 - native_menu_glyphs.inc is corrected by hand: tools/menu_font/gen_table.py would bring the faults back.
 - Checked by rendering all labels of the five languages outside the game with the host's own rules. Not run in the game yet.
+
+## 2026-12-22 Rondo of Blood: fades, room changes, CD (recomp/host/rondo_fixes.cpp)
+PCE.ELF is not an emulator: it is the PC Engine program converted to native code (6502 registers at 0x09185E80-82, zero
+page $XX at 0x08CF7200+XX), with an ATRAC3 player for the CD. Three faults are in that port, not in the recompilation.
+Addresses are EU; the US program has the same code, its data moved: picture and zero page -0x7D80, sound object -0x7DC8,
+player variables -0x7DC0 (matched instruction by instruction, not run). Korea runs the US code.
+- **Fades.** Sound object 0x09727E78: +0x57C start, +0x580 target, +0x584 length, +0x588 left, +0x58C kind (1 to a level,
+  2 out then stop, 3 out then pause). Update 0x089825E8, once per FRAME while the player's state (0x09728FF4) is 0x0F.
+  Kind 1 uses start + (1 - left/length) * (target - start), right; kinds 2 and 3 use left/length without the "1 -": the
+  volume (0x09728FE8, 0-4096) drops to nearly 0 and climbs to full, then the music pauses or stops. Measured: 113, 227 ... 4096 over 36
+  vblanks. Because it ends at full volume, the port never had to restore it after a pause; the fix must. Leaving a stage
+  (0x08827C2C) waits 30 vblanks without running the update: no fade at all there.
+- **Room changes.** Stage mode ($30 = 5), sub-mode $31: 1 play, 2 leave over an edge, 3 enter ($84 = 0: a cut), 4 death. A cut
+  calls "clear the screen" (0x088159E8), which sets 0x096CC134 = 4: FRAME keeps the old picture 4 frames, while the
+  palette is already the new room's. Doors that scroll do not call it. A whole section is loaded from the CD at once (0x08824250),
+  so the PC Engine's black time is not the disc; that it is the console filling its video memory is an inference.
+  Measured in a PC Engine video (30 fps): the first cut of stage 1 is black for 7 pictures, about 14 vblanks (0.23 s). Other
+  black screens there last 4 and 6 pictures, or about 4 s; what those are was not looked at.
+- **FRAME** (0x08829E5C; US 0x08829C0C): repeats itself, music update included, while 0x096CC13C is not 0 (no code found that
+  sets it). 0x096CC104/108 (left/length) drive a black overlay on the game's picture only, alpha (length - left) * 256 / length.
+- **CD tracks.** CD_PLAYWAIT (0x08824948) held the PC Engine until the disc played. The port returns while the file opens and
+  its first 256 KB load: the prologue was at frame 11 of its script when the music started, now at 0. Paths have the voice
+  language in front ("jp/bgm/CD_004.at3"); short jingles are BGM_*.
+- **Prologue against its music** (track CD_004, mode $30 = 0x0A, script frame in $7A/$7B). The PC Engine went black at each of the
+  19 cuts to load the next shot from the CD while the music track played on; the port cuts at once and only keeps the old
+  picture for 4 frames. Measured in a PC Engine video (30 fps, one recording, so +-2 vblanks) and in ours, both from the music's
+  first note; the recordings are the same (first note to a late phrase: 55.86 and 55.87 s). The port is 11 vblanks early at
+  the second shot, 154 (2.6 s) at the last one, the Item Crash. The biggest single load is 45 (script frame 2560). With the
+  measured loads put back the last shot shows 56.64 s after the first note; the video: 56.62 s. The table is in rondo_fixes.cpp.
+  Other scenes were not measured; they very likely have the same fault.
+- To reach a stage headless: `--exec disc0:/PSP_GAME/USRDIR/res/pce/PCE.ELF`, enter a name, start, then ALJIBAXC_POKE
+  `V:08CF7281=STAGE,V:08CF7237=1` in the prologue ($37 = 1 leaves a mode).

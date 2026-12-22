@@ -17,8 +17,8 @@
 
 namespace aljibaxc::fps60_scenes {
 
-enum Fix { kMatrixTurn, kTrailParked, kBallCore, kShaftOrbs, kKeepNewModel, kBackdrop, kGlyphs, kLastAge, kShotHold, kRideCam, kNodeFlags, kOwnerFar, kBoneAccel, kNotesCrash, kPhoenixExit, kTurtleShell, kPhoenixLift, kFixes };
-inline constexpr const char *kNames[kFixes] = {"MATRIX_TURN", "TRAIL_PARKED", "BALL_CORE", "SHAFT_ORBS", "KEEP_NEW_MODEL", "BACKDROP", "GLYPHS", "LAST_AGE", "SHOT_HOLD", "RIDE_CAM", "NODE_FLAGS", "OWNER_FAR", "BONE_ACCEL", "NOTES_CRASH", "PHOENIX_EXIT", "TURTLE_SHELL", "PHOENIX_LIFT"};
+enum Fix { kMatrixTurn, kTrailParked, kBallCore, kShaftOrbs, kKeepNewModel, kBackdrop, kGlyphs, kLastAge, kShotHold, kRideCam, kNodeFlags, kOwnerFar, kBoneAccel, kNotesCrash, kPhoenixExit, kTurtleShell, kPhoenixLift, kDragonPath, kJumpSplash, kFreezeHold, kPlayerMirror, kSnakeStop, kWhirlBones, kHitBurst, kFixes };
+inline constexpr const char *kNames[kFixes] = {"MATRIX_TURN", "TRAIL_PARKED", "BALL_CORE", "SHAFT_ORBS", "KEEP_NEW_MODEL", "BACKDROP", "GLYPHS", "LAST_AGE", "SHOT_HOLD", "RIDE_CAM", "NODE_FLAGS", "OWNER_FAR", "BONE_ACCEL", "NOTES_CRASH", "PHOENIX_EXIT", "TURTLE_SHELL", "PHOENIX_LIFT", "DRAGON_PATH", "JUMP_SPLASH", "FREEZE_HOLD", "PLAYER_MIRROR", "SNAKE_STOP", "WHIRL_BONES", "HIT_BURST"};
 
 // One row for each place a correction runs in.
 struct Scene { Fix fix; std::uint32_t stage, area; };
@@ -87,6 +87,28 @@ inline constexpr Scene kScenes[] = {
     // Maria's Turtle, thrown and as an Item Crash (report_027, report_028, area 3): the shell's
     // pieces drawn where tick 2 left them (turtle_shells). Every stage, as the notes.
     {kTurtleShell, kAnyStage, kAnyArea},
+    // Maria's Dragon, thrown (stage 5 area 44): its half step also goes to the base place its
+    // re-animation copies the place from (dragon_actor). Every stage, as the notes.
+    {kDragonPath, kAnyStage, kAnyArea},
+    // The splash of Maria's double jump (stage 12 area 101): each of its particle groups steps in
+    // one tick only, some in tick 1 and some in tick 2. Every stage, as the notes.
+    {kJumpSplash, kAnyStage, kAnyArea},
+    // The game stops the world (Start, the boss orb, a collectible): the picture before the stop
+    // carried everything half a step past it (world_stopped). Every stage: known by the game's timer.
+    {kFreezeHold, kAnyStage, kAnyArea},
+    // The Dracula cinematic (report_037, area 101): Maria drawn mirrored, off the screen, in every
+    // extra frame (keep_player_mirror).
+    {kPlayerMirror, 12u, kAnyArea},
+    // The skeleton snake's lunge (report_041, stage 5 area 44): its body half a step past the end
+    // (snake_stopped). Every stage: known by the enemy's own code.
+    {kSnakeStop, kAnyStage, kAnyArea},
+    // The giant skeleton's whirlwind of bones (report_040, area 17): bones flying 200-470 units a
+    // picture were held by the checks meant for cuts, and its core shook (whirl_bones;
+    // differs_fwd and finish's jump guard).
+    {kWhirlBones, 2u, kAnyArea},
+    // The burst where Richter's whip hits (report_047, stage 2 area 9): particles on their last age,
+    // as LAST_AGE. Every stage: the player's own weapon, known by the particles' types.
+    {kHitBurst, kAnyStage, kAnyArea},
 };
 
 inline std::uint32_t g_stage = ~0u, g_area = ~0u;        // as of the extra frame being built

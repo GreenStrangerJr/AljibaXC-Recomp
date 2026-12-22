@@ -73,6 +73,12 @@ std::uint64_t vfpu_rng_calls();
 
 unsigned saves_written();            // saves the game has written since this program started (hle_system.cpp)
 
+// CHEATS, UNLOCK GAMES: what native_menu.cpp puts in the main game's three "extra unlocked"
+// bytes (save +0x10: Rondo of Blood, Symphony of the Night, Peke; the game's own are 0 and 1).
+// The save written to disk gets 0 in its place, so the cheat never unlocks anything for good.
+constexpr std::uint32_t kSaveExtras = 0x10, kSaveExtraCount = 3;
+constexpr std::uint8_t kUnlockedByCheat = 0x80;
+
 // Set when the game requests sceKernelLoadExec / sceKernelExitGame.
 // new_language: the restart is for the language chosen in the menu, over any --language.
 struct ExitRequest { bool pending = false; std::string path; std::vector<std::uint8_t> args; bool new_language = false; };

@@ -114,7 +114,7 @@ public:
     // must still be made: an overlay or menu is drawn over the picture, the window or its
     // surface changed, or the last picture went out more than 250 ms ago (so the window
     // follows its size and turn within that). The host skips the other repeats on Android
-    // (YakumoVideo::present): each cost ~7 ms of the game thread on a Galaxy A51.
+    // (YakumoVideo::present): each cost ~7 ms of the game thread on a slow phone.
     [[nodiscard]] bool repeat_present_needed() const;
     // Drops the presents scheduled, as the game pauses.
     void pause_interpolation();

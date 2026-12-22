@@ -38,6 +38,7 @@ void clamp_all(Settings &s) {
     s.sotn_size = std::clamp(s.sotn_size, 0, 2);
     s.infinite_health = s.infinite_health ? 1 : 0;
     s.infinite_hearts = s.infinite_hearts ? 1 : 0;
+    s.unlock_games = s.unlock_games ? 1 : 0;
     s.language = std::clamp(s.language, 1, 5);
     s.voice_rob = s.voice_rob ? 1 : 0;
     s.voice_sotn = s.voice_sotn ? 1 : 0;
@@ -99,6 +100,7 @@ bool load_settings() {
         else if (k == "sotn_size") s.sotn_size = n;
         else if (k == "infinite_health") s.infinite_health = n;
         else if (k == "infinite_hearts") s.infinite_hearts = n;
+        else if (k == "unlock_games") s.unlock_games = n;
         else if (k == "language") s.language = n;
         else if (k == "voice_rob") s.voice_rob = n;
         else if (k == "voice_sotn") s.voice_sotn = n;
@@ -144,6 +146,7 @@ bool save_settings() {
         << "voice_sotn=" << s.voice_sotn << " # VOICE LANGUAGE: Symphony of the Night's voices, 0 English, 1 Japanese\n"
         << "infinite_health=" << s.infinite_health << " # CHEATS: 1 = Richter's health is refilled every frame (main game)\n"
         << "infinite_hearts=" << s.infinite_hearts << " # CHEATS: 1 = hearts kept at 99 (main game)\n"
+        << "unlock_games=" << s.unlock_games << " # CHEATS: 1 = Rondo of Blood, Symphony of the Night and Peke can be played without finding them (not written to the save)\n"
         << "[audio]\n"
         << "sotn_music_volume=" << s.sotn_music_volume << " # Symphony of the Night's music, percent (100 = original; voices and effects unchanged)\n"
         << "android_low_latency=" << s.android_low_latency << " # Android: 1 the system's low-latency sound output, 0 its power-saving one (more delay)\n"

@@ -6,11 +6,42 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 
 ## [Unreleased]
 
+## [1.03] - 2026-12-22
+
+See [docs/releases/v1.03.md](docs/releases/v1.03.md).
+
+**NEW:**
+
+- Cheat to unlock all original games (Rondo of Blood, Symphony of the Night and Peke),
+  located in EXTRA -> CHEATS -> UNLOCK GAMES. When set to OFF, the game goes by your
+  original save file.
+
+**FIXED (Original):**
+
+Rondo of Blood:
+
+- Music now fades out smoothly instead of cutting out and coming back at full volume.
+- Changing rooms now shows a short black screen, as on the PC Engine, instead of the old
+  room in the wrong colours.
+- The prologue no longer runs ahead of its music. Other cutscenes now wait for their
+  music to start.
+
+**FIXED (Recomp):**
+
+- Fish from Stage 2 no longer swim into the giant skeleton's arena.
+- 60 fps, Maria: she no longer flickers in the cinematic before Dracula. Her double jump
+  sparkles, her Dragon and Shaft's green orbs now move smoothly.
+- 60 fps, Richter: the whip's hit effect no longer jumps back just before it disappears.
+- 60 fps, enemies: the giant skeleton's whirlwind of bones and the skeleton snake's
+  lunge now move smoothly.
+- 60 fps: characters no longer twitch when the game pauses, or when you pick up a boss
+  orb or a collectible.
+
 ## [1.02] - 2026-12-22 (pre-release)
 
 See [docs/releases/v1.02.md](docs/releases/v1.02.md).
 
-- Android: the main game is much faster on slower devices. On a Galaxy A51 the
+- Android: the main game is much faster on slower devices. On a slower phone the
   heavy part of Stage 0 went from about 6-8 new pictures a second to about 40
   (60 is full speed in the 60 fps mode, so it still runs slow there). The frame
   statistics no longer read the clock at every graphics command, an unchanged
@@ -86,7 +117,7 @@ See [docs/releases/v0.10.0.md](docs/releases/v0.10.0.md).
   (ULKS46155 v2.00) run, in the same program as the European one.
 - Android: touch controls (RadialGamePad) and GAME SETTINGS > TOUCHSCREEN.
 - Sound on Android without the former delay; Symphony of the Night at full
-  speed on the Galaxy A55.
+  speed on a mid-range phone (comparable to a CMF Phone 1).
 - Much smaller generated code (the Windows program from 945 MB to under
   200 MB) and faster host code.
 - 60 fps: many corrections for cinematics, bosses, enemies, weapons and

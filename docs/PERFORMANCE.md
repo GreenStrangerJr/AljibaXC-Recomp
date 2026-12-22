@@ -20,8 +20,8 @@ device, settings, workload, numbers, and the change it measures.
 ## Targets
 
 Match or beat PPSSPP's cost in the same scene and settings; playable without
-strain on mid-range phones (Galaxy A55: Exynos 1480/Xclipse 530; Galaxy A51:
-Exynos 9611/Mali-G72). Compare cost per frame and power at a capped rate.
+strain on mid-range and slower
+phones. Compare cost per frame and power at a capped rate.
 
 ## Baselines
 
@@ -29,13 +29,13 @@ Exynos 9611/Mali-G72). Compare cost per frame and power at a capped rate.
 |---|---|---|---|---|
 | 2026-11-26 | Steam Deck (RADV VANGOGH, Mesa 26.2-devel), Desktop Mode, Wayland, system Vulkan loader; package from d0a05bd | ~1 min of a stage, played (not a replay), 60 fps | 2X + ORIGINAL: 117-120 of 120 vblanks shown, idle 4-9 ms. 4X + ADJUSTED: 58-119 shown, present 6-8 ms, idle 0. CSV 4X + ORIGINAL (87 s): frame mean 16.68, p95 17.56, p99 19.56 ms; GPU mean 2.99, p99 5.21; CPU mean 9.12, p95 17.33; guest p95 11.85, p99 18.62 | GPU is not the limit at 4X. The 4X + ADJUSTED CSV (52 s) was mostly outside the stage (median 8 draws), not comparable. Next: dracula.rec replay at 4X, ORIGINAL vs ADJUSTED, real time |
 | 2026-11-22 | cloud x86 (2 cores), llvmpipe | dracula.rec replay, 60 fps, --fast | game code ~2-9 ms/frame, list translation ~0.1-2.6 ms | CPU-side only; not representative of any device |
-| pending | Odin 3 vs PPSSPP | same scene, 30 fps, 2x | - | steps given to the user 2026-11-22 |
-| pending | Galaxy A55, A51 | same scene | - | - |
+| pending | fast handheld vs PPSSPP | same scene, 30 fps, 2x | - | steps given to the user 2026-11-22 |
+| pending | mid-range and slow phone | same scene | - | - |
 
 ## Android capture (1.02 investigation, 2026-12-20)
 
-Nothing here has been run yet: the 1.00/1.01 Android problems (crackling, poor DXC speed on an
-Anbernic RG556, Mali) were analysed from the code only; no device data existed. Hypotheses and
+Nothing here has been run yet: the 1.00/1.01 Android problems (crackling, poor DXC speed on a
+Mali handheld) were analysed from the code only; no device data existed. Hypotheses and
 code evidence: HANDOFF (2026-12-20 checkpoint) and the DECISIONS / KNOWN_ISSUES entries.
 
 Set-up (once per device; the app closed first, `adb` connected, same scene and cheats on every run):
@@ -67,7 +67,7 @@ Play 2 minutes of a main-game stage (the same one each run; let the device cool 
 charger state the same), quit with the game's own exit, then fetch and summarise (label = device + variant):
 
 ```powershell
-$label = "rg556-base"
+$label = "phone-base"
 adb pull "$dir/aljibaxc.log" "$t\$label.log"
 adb shell ls "$dir/captures"
 adb pull "$dir/captures" "$t\$label-captures"
@@ -85,7 +85,7 @@ and `android_low_latency=0` as controls. Count `ran dry` lines in the log (the g
 without any means the device side (buffer size) rather than the game.
 Optional: `adb shell dumpsys media.audio_flinger | Select-String -Pattern "underrun" -Context 0,1`.
 
-## Android, Galaxy A51 (Exynos 9611, Mali-G72), EU, 1.01 build (2026-12-20)
+## Android, slow phone (8 cores, Mali GPU), EU, 1.01 build (2026-12-20)
 
 960x544, 60 fps mode, GPU compat off, MAILBOX swapchain with a quarter-turn pre-rotation.
 Captured with tools\android_capture.ps1; `clean` = no traces.
@@ -108,7 +108,7 @@ parts 60 fps as before; heavy parts 35-57 fps (mostly 40-50), `idle` 0, game 8-1
 4-8 ms, present 6-8 ms. A new call graph still had `ge_command` self 14.5% and one kernel address
 14.6%, entered from it (the counter read appears to trap too). Second fix (list run timed once,
 see DECISIONS), same Stage 0 stretch, clean: 47-63 fps (mostly 48-62, lowest 46.8 at the heaviest
-spots; light parts 60), game 5-9 ms, GE lists 2-5 ms, present 6-9 ms, idle ~0. Summary on the A51:
+spots; light parts 60), game 5-9 ms, GE lists 2-5 ms, present 6-9 ms, idle ~0. Summary on the slow phone:
 13-21 presents/s (1.01) -> 35-57 (counter read per command) -> 47-63 (one timing per list run).
 
 CORRECTION (same day): `[perf] ... fps` counts presents, which happen at every vblank and repeat the last
@@ -120,7 +120,7 @@ present re-drew and re-submitted the same picture (the `present` column, 6-9 ms 
 part, ~35% of wall time). 1.02 test builds print `new frames N/s` and the share of presents skipped in the
 `[perf]` line, and skip repeat presents on Android (ALJIBAXC_REPEAT_PRESENT=1 keeps them for an A/B).
 
-Measured (A51, EU, 60 fps mode, `clean` test, 1.02 test build with the repeat-present skip, 2026-12-20): menus and
+Measured (slow phone, EU, 60 fps mode, `clean` test, 1.02 test build with the repeat-present skip, 2026-12-20): menus and
 light parts 60 new frames/s; Stage 0 heavy part 28-40 new frames/s (typical 35-39; 33-63% of presents skipped),
 per vblank game 8-9 ms + GE lists 4-6 ms + present 1-4 ms + idle ~1 ms (the thread is full). Per new frame that
 is ~23 ms (about 14 ms game code, 8 ms list work); 60 new frames/s needs <=16.7 ms, i.e. about 30% less. Player:
@@ -135,7 +135,7 @@ graph: `ge_command` gone from the profile; `ge_run_timed` 20.7% inclusive, `draw
 Tools: `android_capture.ps1 -Test cores | profile | profile-cg` (needs the manifest's profileable flag, 1.02 builds).
 
 
-## Android 1.02: what the remaining Stage 0 cost is (research, Galaxy A51, 2026-12-20)
+## Android 1.02: what the remaining Stage 0 cost is (research, slow phone, 2026-12-20)
 
 Evidence so far (clean runs, 60 fps mode, EU): menus 60 new frames/s; Stage 0 heavy part 28-40 new frames/s.
 In the 60 fps mode one *game* frame is two ticks, two draws and a RAM snapshot (fps60.cpp), so 35 new frames/s is
@@ -161,7 +161,7 @@ clocks), `fps30` (does 30 fps mode reach full 30?), GE list translation and Vulk
 lists per game frame.
 
 
-### Result of the snapshot change and the first heavy profile (A51, `clean` + `heavy`, 2026-12-20)
+### Result of the snapshot change and the first heavy profile (slow phone, `clean` + `heavy`, 2026-12-20)
 
 Snapshot learning works as intended: 3-4 pages fault per extra draw (was unmeasured, all ~95-130 touched pages
 before), ~95 are saved up front, begin+restore cost 0.4-0.5 ms a frame. Heavy part: `game` 8.5-9 -> 6.2 ms/vblank,
@@ -183,7 +183,7 @@ GPU: in the 1.01 CSV (heavy part, gpu_ms from GPU timestamps) p50 18.7 ms, p95 2
 Test: `res1` (480x272 render) vs `clean` in the heavy part; unmeasured for the current build.
 
 
-### `res1` result: the GPU is not the wall (A51, 2026-12-20)
+### `res1` result: the GPU is not the wall (slow phone, 2026-12-20)
 
 480x272 instead of 960x544 (`res1`, otherwise `clean`): heavy part still 36-43 new frames/s (clean: 40-44);
 `present` fell from ~3.5 to ~1.4 ms/vblank and `idle` rose ~1 -> 2 ms, so the GPU back-pressure went away
@@ -196,7 +196,7 @@ game 6.5 + lists 6.0 + snapshot 0.5 + present 1.4 + idle 2 = ~16.5 ms, i.e. ~43 
 the total crosses 33 ms, which is why -2 ms/vblank bought +12% and not +50%.
 
 
-### Where the Stage 0 heavy part's CPU goes (A51, flat profile by area, share of all samples; game thread = 84%)
+### Where the Stage 0 heavy part's CPU goes (slow phone, flat profile by area, share of all samples; game thread = 84%)
 
 renderer `core::gpu` 21.5%, fps60 host code (list analysis `hook_h1` 2.5, `list_draws` 2.2, `bone_mesh` 1.8, `ge_run_timed` 1.7,
 `hook_h2_extra`, `list_2d`, `layout_of`, ...) 14.6%, recompiled guest code (the game itself) 12.8%, libc/alloc/PLT 10.4%
@@ -212,7 +212,7 @@ unwinding; the earlier `-g` capture was DWARF and kept 45 samples). Candidates: 
 renderer front end, `-fvisibility=hidden`/LTO for the Android host library (PLT calls and non-inlined accessors).
 
 
-### Call graph of the Stage 0 heavy part (A51, `heavy`, frame-pointer unwinding, 32.8k samples; shares of the game thread)
+### Call graph of the Stage 0 heavy part (slow phone, `heavy`, frame-pointer unwinding, 32.8k samples; shares of the game thread)
 
 Clocks: all big cores 2.08-2.31 GHz (max), the game thread on core 4 at 2.31 GHz: not clock-limited. Speed after the
 `ge_run` FastMem change was unchanged: 40-45 new frames/s (not isolated).
@@ -250,7 +250,7 @@ Expected together: ~1-2 ms per game frame. The larger known lever is the rendere
 code says it hung a Steam Deck's GPU once and is untested for this game and for Mali; so env opt-in only until checked.
 
 
-### A51 result: buffer reuse + GPU vertex decode (2026-12-21, measured)
+### Slow phone result: buffer reuse + GPU vertex decode (2026-12-21, measured)
 
 Same Stage 0 stretch, `clean` (buffer reuse, list capacity hint, merged snapshot runs) and `gpu-raw`
 (`ALJIBAXC_GPU_RAW=1` + `ALJIBAXC_GPU_DECODE=1`). Heavy part new frames/s: `clean` 33-49 (mostly 36-41, rising to 49 at
@@ -262,10 +262,10 @@ the end), `gpu-raw` 37-47 (mostly 38-44). Per presented vblank in the heavy part
   the picture was not reported. Not worth the Steam Deck hang risk for no measured gain: stays opt-in, test only.
 - So no single small item remains. The thread is ~100% busy in the heavy part (idle ~1 ms) and the work is spread: game code
   ~15%, GE list processing ~42%, fps60 host work ~22%, present ~6%, kernel ~8%.
-- The next real lever is architectural: the A51 has 8 cores and the game thread uses one. The renderer front end
+- The next real lever is architectural: the slow phone has 8 cores and the game thread uses one. The renderer front end
   (`draw_primitive` -> `VulkanRenderer::submit`, ~28% of the thread) would have to move to a worker thread.
 
-### A51 result: AOT production switch (2026-12-21, measured)
+### Slow phone result: AOT production switch (2026-12-21, measured)
 Build with `build_android.ps1 -Region EU -AotProduction` (PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH + PSPRECOMP_AOT_PRODUCTION_FASTPATHS),
 `-Test clean`, 60 fps, gpu_res 2. Stage 0 heavy part, new frames/s over eleven ~2 s windows: 37.3, 33.7, 38.5, 37.3, 40.0,
 43.1, 42.3, 43.2, 41.5, 39.4, 46.2 (mean 40.2). Baseline (same test, same stretch, switch off): 33-49, mostly 36-45. No
@@ -274,7 +274,7 @@ The log does not say the switch was on (only the build command does). The switch
 a fix. Conclusion: the game's own AOT code is not where the time is; remaining candidates are the host work (GE lists,
 present, fps60) and parallelism.
 
-### A51 result: GE-worker counters (2026-12-21, measured, `-Test clean`, Stage 0)
+### Slow phone result: GE-worker counters (2026-12-21, measured, `-Test clean`, Stage 0)
 New `[perf]` segment "per s: draws, lists, transfers, picture copies". Twelve heavy-part windows (30-51 new frames/s):
 - Block transfers: 0.0 per second in every window (all 21 windows of the run). Nothing forces a GPU readback into RAM.
 - Picture copies (write_back_frame, one per new frame): 16-186 ms per second, mean 94 ms/s (~9% of wall time), ~2.4 ms each,
@@ -286,7 +286,7 @@ New `[perf]` segment "per s: draws, lists, transfers, picture copies". Twelve he
   draws (2439 -> 51 at best), vertex space 0.7 MiB/frame = ~17k vertices at 40 B, ~7 vertices per GE draw (estimate).
 Reading: the heavy part is thousands of tiny draws (mostly quads); the per-draw fixed cost, not vertex work, is what is spent.
 
-### A51 result: perf-base on the counters build (2026-12-21, measured; overlay log on, so slower than `clean`)
+### Slow phone result: perf-base on the counters build (2026-12-21, measured; overlay log on, so slower than `clean`)
 Per-frame CSV: 4363 frames, 73 s, 59.6 presents/s, cores busy 1.03 (one thread does the work). The overlay's per-draw split ticks
 roughly double GE list time (11-12 ms per present against 5-6 in `clean`) and the heavy part ran at 24-30 new frames/s against
 ~40: absolute times below are inflated, only proportions are usable.
