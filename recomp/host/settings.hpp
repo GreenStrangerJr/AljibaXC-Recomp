@@ -20,7 +20,7 @@ struct Settings {
     int output_filter = 0;     // scaling the picture to the window: 0 sharp (nearest), 1 smooth (bilinear)
     // Vulkan renderer
     int screen_filter = 0;     // scaling the picture to the window: 0 sharp (nearest), 1 smooth (bilinear)
-    int aspect = 1;            // 0 the PSP's shape (black bars), 1 stretched to the window
+    int aspect = 0;            // 0 the PSP's shape (black bars), 1 stretched to the window
     int upscale_2d = 0;        // 2D textures at high render resolutions: 0 as they are, 1 MMPX (smoothed pixel art)
     int sharp_3d = 0;          // 3D textures: 0 as the game filters them, 1 sharp (each texel kept square, edges smoothed)
     // Game options kept here instead of in the save file (the save keeps the

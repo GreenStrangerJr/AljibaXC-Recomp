@@ -20,6 +20,9 @@ See [docs/releases/v1.02.md](docs/releases/v1.02.md).
   (settings.ini `[audio] android_audio_min_frames`; 0 = as in 1.01). Not
   confirmed as the cause of the reported crackle.
 - All platforms: less work per draw in the renderer and in the 60 fps mode.
+- OPTIONS > DISPLAY > ASPECT RATIO is ORIGINAL (the PSP's shape, with black
+  bars) by default, no longer STRETCH. A settings.ini you already have keeps its
+  choice.
 - Debug mode: the sub-weapon picker gives Maria her own sub-weapons.
 - `--record` no longer makes the music crackle on Windows (it still skips a
   little while recording).
