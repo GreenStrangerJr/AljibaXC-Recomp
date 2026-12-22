@@ -23,6 +23,7 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.ContextThemeWrapper;
 import android.view.DisplayCutout;
@@ -34,6 +35,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -80,6 +82,50 @@ public class AljibaXCActivity extends SDLActivity {
         // AljibaXC: the touch controls over SDL's surface (hidden until the host
         // has read settings.ini and calls setTouchControls).
         if (mLayout != null) TouchControls.attach(this, mLayout);
+        hideSystemBars();
+    }
+
+    // AljibaXC: when to look whether the system bars are really gone, after the window got the focus (ms).
+    private static final int[] kBarChecks = {250, 750, 1500, 3000};
+
+    private final Runnable mCheckSystemBars = this::checkSystemBars;
+
+    /**
+     * AljibaXC: SDL asks once for hidden system bars. After relaunch() (another of
+     * the disc's games) the new window opens while the old process's window is still
+     * closing, and the status bar could stay for good (seen on Android 13).
+     * So the bars are looked at again after each focus gain.
+     */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        View view = getWindow().getDecorView();
+        view.removeCallbacks(mCheckSystemBars);
+        if (!hasFocus) return;
+        hideSystemBars();
+        for (int delay : kBarChecks) view.postDelayed(mCheckSystemBars, delay);
+    }
+
+    private void hideSystemBars() {
+        if (Build.VERSION.SDK_INT < 30) return;   // Android 10: SDL's flags alone
+        WindowInsetsController bars = getWindow().getInsetsController();
+        if (bars == null) return;
+        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        bars.hide(WindowInsets.Type.systemBars());
+    }
+
+    private void checkSystemBars() {
+        if (Build.VERSION.SDK_INT < 30 || !hasWindowFocus()) return;
+        View view = getWindow().getDecorView();
+        WindowInsets insets = view.getRootWindowInsets();
+        WindowInsetsController bars = getWindow().getInsetsController();
+        if (insets == null || bars == null) return;
+        if (!insets.isVisible(WindowInsets.Type.statusBars())
+            && !insets.isVisible(WindowInsets.Type.navigationBars())) return;
+        Log.i("AljibaXC", "system bars still visible: asking again");
+        // Android ignores a hide() it believes done already: show() first makes it a new request.
+        bars.show(WindowInsets.Type.systemBars());
+        view.postDelayed(this::hideSystemBars, 50);
     }
 
     /**
