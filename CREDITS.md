@@ -8,8 +8,11 @@
 | [vcpkg](https://github.com/microsoft/vcpkg) | builds SDL3 and FFmpeg | MIT |
 | [splat](https://github.com/ethteck/splat) | disassembly for the matching decompilation | MIT |
 | [PPSSPP](https://github.com/hrydgard/ppsspp) PrxDecrypter and libkirk | decrypting EBOOT.BIN on PSN images (`recomp/third_party/ppsspp`) | GPL-2.0 (PrxDecrypter), GPL-3.0-or-later (libkirk) |
-| [RadialGamePad](https://github.com/Swordfish90/RadialGamePad) | Android on-screen touch controls (`recomp/android/third_party/radialgamepad`, tag 2.0.0, adapted: its README) | GPL-3.0-or-later |
+| [RadialGamePad](https://github.com/Swordfish90/RadialGamePad) | Android on-screen touch controls, the library behind those of [Lemuroid](https://github.com/Swordfish90/Lemuroid), by Filippo Scognamiglio (`recomp/android/third_party/radialgamepad`, tag 2.0.0, adapted: its README) | GPL-3.0-or-later |
 | [Kotlin](https://kotlinlang.org/) standard library | runtime of the touch controls' Kotlin code (in the Android app) | Apache-2.0 |
+| [Dear ImGui](https://github.com/ocornut/imgui) | debug and settings overlay (`recomp/third_party/imgui`) | MIT (`licenses/DearImGui-MIT.txt`) |
+| [stb](https://github.com/nothings/stb) by Sean Barrett | images and fonts (`recomp/third_party/stb_*.h`) | public domain |
+| [xxHash](https://github.com/Cyan4973/xxHash) by Yann Collet | hashing (`recomp/third_party/xxhash`) | BSD-2-Clause (`licenses/xxHash-BSD-2-Clause.txt`) |
 
 Reference material: the [PPSSPP](https://github.com/hrydgard/ppsspp) project's
 documentation of PSP hardware and system behaviour, and other PSP

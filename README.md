@@ -117,10 +117,30 @@ after the problem and attach the `captures/report_NNN` folder. See
 | [docs/DECOMP.md](docs/DECOMP.md) | reverse engineering of `BOOT.BIN` |
 | [recomp/README.md](recomp/README.md) | runtime notes |
 
-## Credits and license
+## Credits
 
-The Vulkan renderer is ported from [Yakumo](https://github.com/TeamGDB/Yakumo)
-(MIT). See [CREDITS.md](CREDITS.md) for all third-party code.
+AljibaXC builds on the work of others. Thank you to:
+
+- **[Yakumo and PSPRecomp](https://github.com/TeamGDB/Yakumo)**: the Vulkan renderer
+  and the static recompiler.
+- **[PortableKit](https://github.com/TeamGDB/PortableKit)**: reading and writing real
+  PSP saves.
+- **[PPSSPP](https://github.com/hrydgard/ppsspp)**: support for PSN images, the HD
+  texture pack format, and its knowledge of the PSP.
+- **[Lemuroid](https://github.com/Swordfish90/Lemuroid)**: the on-screen controls on
+  Android, through its [RadialGamePad](https://github.com/Swordfish90/RadialGamePad)
+  library.
+- **[SDL](https://github.com/libsdl-org/SDL)**: window, input and sound.
+- **[FFmpeg](https://ffmpeg.org/)**: music and movie decoding.
+- **[Dear ImGui](https://github.com/ocornut/imgui)**: the debug and settings overlay.
+- **MMPX** by Morgan McGuire and Mara Gagiu: the pixel art upscaling method.
+- **[splat](https://github.com/ethteck/splat)**: disassembly for the decompilation.
+
+The full list, with versions and licenses, is in [CREDITS.md](CREDITS.md).
+
+**Use of AI:** the recompilation's backend has been developed primarily using AI agents.
+
+## License
 
 Licensed under the **GNU GPL, version 2 or later** ([LICENSE](LICENSE)). Builds
 include PPSSPP's KIRK code (GPL 3.0 or later), so they are distributed under
