@@ -5,12 +5,42 @@
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace aljibaxc {
 namespace {
 Settings g_settings;
 const Settings g_defaults;
 std::string g_path;                    // empty: settings.ini next to the executable
+
+// The disc image's path in a settings.ini up to 1.03 is in the system's code page. The
+// program's own is UTF-8 now (aljibaxc.manifest), where such a path with accents is not
+// valid and std::filesystem throws: it is converted, or left out if it cannot be.
+std::string iso_path_to_utf8(const std::string &text) {
+#ifdef _WIN32
+    if (text.empty() || GetACP() != CP_UTF8) return text;          // before Windows 10 1903: still the system's
+    const int size = int(text.size());
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), size, nullptr, 0) > 0) return text;
+    DWORD page = 0;
+    if (!GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+                         reinterpret_cast<wchar_t *>(&page), sizeof page / sizeof(wchar_t))) return {};
+    const int wide_size = MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, text.data(), size, nullptr, 0);
+    if (wide_size <= 0) return {};
+    std::wstring wide(std::size_t(wide_size), L'\0');
+    MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, text.data(), size, wide.data(), wide_size);
+    const int utf8_size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_size, nullptr, 0, nullptr, nullptr);
+    std::string utf8(std::size_t(utf8_size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_size, utf8.data(), utf8_size, nullptr, nullptr);
+    return utf8;
+#else
+    return text;
+#endif
+}
 
 void clamp_all(Settings &s) {
     s.internal_res = std::clamp(s.internal_res, 1, 8);
@@ -70,7 +100,7 @@ bool load_settings() {
         std::string k = line.substr(0, eq), v = line.substr(eq + 1);
         auto trim = [](std::string &x) { x.erase(0, x.find_first_not_of(" \t\r")); x.erase(x.find_last_not_of(" \t\r") + 1); };
         trim(k); trim(v);
-        if (k == "iso") { s.iso_path = v; continue; }
+        if (k == "iso") { s.iso_path = iso_path_to_utf8(v); continue; }
         int n = 0;
         try { n = std::stoi(v); } catch (...) { continue; }
         if (k == "internal_res") s.internal_res = n;

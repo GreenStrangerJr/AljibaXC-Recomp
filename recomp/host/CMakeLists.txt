@@ -342,6 +342,7 @@ if(MSVC)
   # entry point; the log goes to a redirected stderr or aljibaxc.log, see main.cpp).
   set_target_properties(AljibaXC PROPERTIES WIN32_EXECUTABLE TRUE)
   target_link_options(AljibaXC PRIVATE /ENTRY:mainCRTStartup)
+  target_sources(AljibaXC PRIVATE aljibaxc.manifest)   # UTF-8 paths and text; merged with the linker's own manifest
 elseif(APPLE)
   target_link_options(AljibaXC PRIVATE "LINKER:-stack_size,0x4000000")
 endif()

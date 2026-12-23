@@ -624,6 +624,11 @@ static int run_guarded(int argc, char **argv) {
         return run_host(argc, argv);
     } catch (const std::exception &e) {               // never die silently (Windows shows only an exit code)
         std::fprintf(stderr, "[host] fatal: %s\n", e.what());
+#if defined(ALJIBAXC_SDL) && !defined(__ANDROID__)
+        bool test = false;                           // a test must not wait for a click
+        for (int i = 1; i < argc; i++) test |= std::strcmp(argv[i], "--headless") == 0 || std::strcmp(argv[i], "--test-window") == 0;
+        if (!test) aljibaxc::show_error_box(std::string("AljibaXC had to stop:\n\n") + e.what());
+#endif
         return 1;
     }
 }
@@ -950,7 +955,7 @@ static int run_host(int argc, char **argv) {
             {   // RECOMP SETTINGS in the game's OPTIONS (native_menu.cpp): what it needs from the host.
                 NativeMenuServices svc;
                 SdlPlatform *platform = &sdl;
-                const std::filesystem::path ms = aljibaxc::core::path_from_utf8(cfg.ms_dir);
+                const std::filesystem::path ms = cfg.ms_dir;             // the system's encoding, as path::string() made it: not always UTF-8 on Windows
                 SDL_Window *window = static_cast<SDL_Window *>(video->window());
                 svc.apply_display = [platform] { platform->apply_display_settings(); };
                 svc.apply_video = [video] { video->apply_settings(); };

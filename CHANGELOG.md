@@ -6,6 +6,13 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 
 ## [Unreleased]
 
+**FIXED (Recomp):**
+
+- Windows: the game now starts from a folder with accented or other non-English letters in
+  its path. It used to close without a message.
+- Windows and Linux: if the game has to stop because of an error, it now shows what went
+  wrong.
+
 ## [1.03] - 2026-12-23
 
 See [docs/releases/v1.03.md](docs/releases/v1.03.md).
