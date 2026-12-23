@@ -1717,7 +1717,7 @@ vblank's pump). Changes apply at the next frame; settings.ini `latency=0/1`.
 
 ### Presents and display waits (GitHub issue 4)
 `ALJIBAXC_PRESENT_MODE=mailbox|fifo|immediate` picks the Vulkan present mode for a test (default: FIFO on
-Windows and Linux, mailbox on Android; FIFO when the one asked for is not offered). The log's `[present]`
+Linux, mailbox on Windows and Android; FIFO when the one asked for is not offered). The log's `[present]`
 lines give the mode at the start and, on Windows and Linux, the window's focus changes and each second in
 which one wait took 25 ms or more or the swapchain was rebuilt. "image" and "present" are waits for the
 display, "submit" and "GPU" for the graphics card. `ALJIBAXC_TRACE_PRESENT=1` prints every second, on Android too.

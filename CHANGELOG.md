@@ -12,6 +12,8 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
   its path. It used to close without a message.
 - Windows and Linux: if the game has to stop because of an error, it now shows what went
   wrong.
+- Windows and Linux: the game no longer goes into slow motion on a screen that runs below
+  60 Hz. It now keeps its full speed and shows fewer pictures.
 
 ## [1.03] - 2026-12-23
 

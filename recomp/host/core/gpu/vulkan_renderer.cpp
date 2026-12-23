@@ -2260,12 +2260,15 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     const std::uint32_t scale = impl.requested_scale != 0u ? impl.requested_scale : 2u;
     impl.target_extent = {kPspWidth * scale, kPspHeight * scale};
     impl.requested_present = player.present_mode;
-#if defined(ALJIBAXC_ANDROID_APP)
+#if defined(ALJIBAXC_ANDROID_APP) || defined(_WIN32)
     // AljibaXC: the game's own clock paces the frames (a present at every vblank), so
     // presenting must not wait for the display: with FIFO the queue filled over
     // the minutes (the display and the PSP's 59.94 Hz drift apart) and every
     // present waited up to a whole frame (a fast handheld lagged after a while).
     // Mailbox shows the newest frame and never blocks; FIFO stays the fallback.
+    // Windows too: in a window on a 50 Hz display FIFO ran the game in slow motion (NVIDIA).
+    // The image came at once and the wait was in the frame fences, where the limit on
+    // the image wait (submit_and_present) does not help. Linux keeps FIFO with that limit.
     if (impl.requested_present == settings::PresentMode::Fifo) impl.requested_present = settings::PresentMode::Mailbox;
 #endif
     // Tests: ALJIBAXC_PRESENT_MODE=mailbox, fifo or immediate, on any platform.
