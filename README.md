@@ -41,11 +41,9 @@ It is not an emulator. It draws with its own Vulkan renderer.
 
 ## Showcase
 
-<p align="center">
-  <img src="docs/media/showcase/dxc-30-vs-60-fps.webp" alt="Stage 0 at 30 fps and at 60 fps, side by side"><br>
-  <b>30 fps and 60 fps, side by side</b><br>
-  Stage 0 of the remake.
-</p>
+**30 fps and 60 fps, side by side:** Stage 0 of the remake (no sound).
+
+https://github.com/user-attachments/assets/ac333e86-4e69-4070-82b9-5e087d522c73
 
 <table>
   <tr>
@@ -83,20 +81,24 @@ It is not an emulator. It draws with its own Vulkan renderer.
 **Fixed in Rondo of Blood** (bugs of the PSP original, videos with sound)
 
 <table>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <a href="docs/media/showcase/rondo-audio-fade.mp4"><img src="docs/media/showcase/rondo-fade-preview.png" alt="Rondo of Blood, Stage 1"></a><br>
-      <b>Music fades</b><br>
-      The music fades out smoothly instead of cutting out and coming back.<br>
-      <a href="docs/media/showcase/rondo-audio-fade.mp4">▶ Watch the video</a> (18 s)
-    </td>
-    <td width="50%" align="center" valign="top">
-      <a href="docs/media/showcase/rondo-intro-timing.mp4"><img src="docs/media/showcase/rondo-intro-preview.png" alt="Rondo of Blood, the prologue"></a><br>
-      <b>Prologue timing</b><br>
-      The pictures no longer run ahead of the music.<br>
-      <a href="docs/media/showcase/rondo-intro-timing.mp4">▶ Watch the video</a> (1 min 2 s)
-    </td>
-  </tr>
+<tr>
+<td width="50%" align="center" valign="top">
+
+https://github.com/user-attachments/assets/333d26a1-5622-480b-b026-3207944c76cb
+
+<b>Music fades</b><br>
+The music fades out smoothly instead of cutting out and coming back.
+
+</td>
+<td width="50%" align="center" valign="top">
+
+https://github.com/user-attachments/assets/640a6429-a178-421b-a17d-2ae674dc2cc8
+
+<b>Prologue timing</b><br>
+The pictures no longer run ahead of the music.
+
+</td>
+</tr>
 </table>
 
 ## Supported game
