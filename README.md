@@ -43,7 +43,7 @@ It is not an emulator. It draws with its own Vulkan renderer.
 
 **30 fps and 60 fps, side by side:** Stage 0 of the remake (no sound).
 
-https://github.com/user-attachments/assets/ac333e86-4e69-4070-82b9-5e087d522c73
+https://github.com/user-attachments/assets/2be14d9b-c7c2-4b10-89ba-f1bf0689f501
 
 <table>
   <tr>
@@ -84,7 +84,7 @@ https://github.com/user-attachments/assets/ac333e86-4e69-4070-82b9-5e087d522c73
 <tr>
 <td width="50%" align="center" valign="top">
 
-https://github.com/user-attachments/assets/333d26a1-5622-480b-b026-3207944c76cb
+https://github.com/user-attachments/assets/7f945003-60b7-4758-b2be-14a8fccc2993
 
 <b>Music fades</b><br>
 The music fades out smoothly instead of cutting out and coming back.
@@ -92,7 +92,7 @@ The music fades out smoothly instead of cutting out and coming back.
 </td>
 <td width="50%" align="center" valign="top">
 
-https://github.com/user-attachments/assets/640a6429-a178-421b-a17d-2ae674dc2cc8
+https://github.com/user-attachments/assets/ff7a6ad7-0e4b-4d57-9e39-c3a33e72c722
 
 <b>Prologue timing</b><br>
 The pictures no longer run ahead of the music.
