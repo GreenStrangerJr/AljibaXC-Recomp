@@ -42,9 +42,9 @@ It is not an emulator. It draws with its own Vulkan renderer.
 ## Showcase
 
 <p align="center">
-  <a href="docs/media/showcase/dxc-30-vs-60-fps.mp4"><img src="docs/media/showcase/dxc-30-vs-60-fps-preview.png" alt="Stage 0 at 30 fps and at 60 fps, side by side"></a><br>
+  <img src="docs/media/showcase/dxc-30-vs-60-fps.webp" alt="Stage 0 at 30 fps and at 60 fps, side by side"><br>
   <b>30 fps and 60 fps, side by side</b><br>
-  Stage 0 of the remake. <a href="docs/media/showcase/dxc-30-vs-60-fps.mp4">▶ Watch the video</a> (16 s, no sound)
+  Stage 0 of the remake.
 </p>
 
 <table>
