@@ -2809,6 +2809,18 @@ unsigned smooth_2d(psprecomp::Runtime &rt) {
         if (!same) continue;                                       // the extra frame moved it itself
         if (!moved) continue;
         if (!ok) { g_2d_why_by_key[key] = "a jump"; continue; }
+        // A health bar's fill (8 wide down to y 139; the second player's 6 wide down to 138) moves in
+        // tick 2 only: one that moved up to this real frame and not in the extra one has stopped, and
+        // half a step on took it 1-2 px past its end for one picture (health_bars_half).
+        if (scenes::on(scenes::kHealthBars, corrections_on())) {
+            bool stopped = false;
+            for (std::size_t i = 0; i + 1 < r.size() && !stopped; i++) {
+                const float wide = r[i + 1].x - r[i].x, foot = r[i + 1].y;
+                stopped = ((wide == 8.0f && foot == 139.0f) || (wide == 6.0f && foot == 138.0f)) && p[i + 1].y == foot &&
+                          r[i].x == p[i].x && r[i].y != p[i].y && r[i + 1].pos == r[i].pos + 16u;
+            }
+            if (stopped) { g_2d_why_by_key[key] = "a health bar that has stopped"; continue; }
+        }
         {   // moving steadily: the step before went the same way
             auto ip2 = g_2d_prev2.find(key);
             if (g_2d_prev_v - g_2d_prev2_v != 2u || ip2 == g_2d_prev2.end() || ip2->second.v.size() != r.size()) { g_2d_why_by_key[key] = "no step before"; continue; }
@@ -3732,6 +3744,8 @@ bool fps60_auto_allows_60() {
     return !g.shed;
 }
 
+void note_health_bars(psprecomp::Runtime &rt);
+void boss_bar_half(psprecomp::Runtime &rt, const Summary2D &extra);
 void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
     // Tick animation: first the real list built again with the half-step poses; then H1 is
     // entered once more (RAM as the game left it) and runs that list.
@@ -3751,6 +3765,7 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         g_timer_h1_prev = g_timer_h1; g_timer_h1 = rt.memory().load32(kRunTimer);
         g_player_unmirrored = player_unmirrored(rt);
         note_snakes(rt);
+        note_health_bars(rt);
     }
     if (!g_phase_b) {
         // Mode 1: the game draws an extra frame. Mode 0 (hybrid): frames with 3D are
@@ -3877,6 +3892,7 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
     if (smooth_2d_on() && !g_hold_cut) {
         g_2d_extra = list_2d(rt, list);
         smoothed_2d = smooth_2d(rt);
+        boss_bar_half(rt, g_2d_extra);
         smoothed_state = smooth_state(rt, list);
         if (mesh_on()) smooth_meshes(rt, list);
     }
@@ -4134,10 +4150,66 @@ bool world_stopped(psprecomp::Runtime &rt) {
     return true;
 }
 
+// The health bars' fill. The game moves the shown health towards the real one in tick 2 only
+// (0x5AABC: the player's by 2 a frame; 0x5BDA4: the boss's by 1), so the extra frame already had
+// the next real frame's bar and that frame showed it again: the fill moved at 30 fps. Both are
+// drawn shown * 128 / 92 pixels high. The player's gets the unit in between. The boss's has none:
+// its sprite gets the height of the half unit (boss_bar_half), once the list is built.
+// ALJIBAXC_FPS60_HEALTH_BARS=0: off.
+constexpr BootAddr kPlayerStatus = 0x08AF2950u, kBossGauge = 0x08BF9A74u;   // the first is a pointer
+constexpr std::uint32_t kShownHealth = 0x138u, kBossShown = 8u, kBossSlide = 12u;
+std::int32_t g_shown_health[2] = {-1, -1}, g_boss_shown = -1;   // as the real frame drew them (-1: not known)
+bool g_boss_half = false;
+void note_health_bars(psprecomp::Runtime &rt) {
+    auto &m = rt.memory();
+    const std::uint32_t status = m.load32(kPlayerStatus);
+    for (std::uint32_t k = 0; k < 2; k++)
+        g_shown_health[k] = m.contains(status + kShownHealth, 8u) ? std::int32_t(m.load32(status + kShownHealth + k * 4u)) : -1;
+    g_boss_shown = std::int32_t(m.load32(kBossGauge + kBossShown));
+}
+void health_bars_half(psprecomp::Runtime &rt) {
+    g_boss_half = false;
+    if (!scenes::on(scenes::kHealthBars, corrections_on())) return;
+    auto &m = rt.memory();
+    const auto in_bar = [](std::int32_t v) { return v >= 0 && v <= 92; };
+    const std::uint32_t status = m.load32(kPlayerStatus);
+    for (std::uint32_t k = 0; k < 2 && m.contains(status + kShownHealth, 8u); k++) {
+        const std::uint32_t at = status + kShownHealth + k * 4u;
+        const std::int32_t was = g_shown_health[k], now = std::int32_t(m.load32(at));
+        if (!in_bar(was) || !in_bar(now) || std::abs(now - was) != 2) continue;
+        jstore32(m, at, std::uint32_t((was + now) / 2));
+        scenes::acted(scenes::kHealthBars, kernel().vcount());
+    }
+    const std::int32_t boss = std::int32_t(m.load32(kBossGauge + kBossShown));
+    g_boss_half = in_bar(g_boss_shown) && in_bar(boss) && std::abs(boss - g_boss_shown) == 1;
+}
+// The boss's fill in the extra list: two corners, (x, 139 - h) and (x + 8, 139), its texture from
+// (248, 128 - h) to (256, 128). Its top edge and texture row go to the half unit's height.
+void boss_bar_half(psprecomp::Runtime &rt, const Summary2D &extra) {
+    if (!g_boss_half) return;
+    auto &m = rt.memory();
+    const std::int32_t boss = std::int32_t(m.load32(kBossGauge + kBossShown));
+    const std::int32_t h = boss * 128 / 92, half = (boss + g_boss_shown) * 128 / 184;
+    if (h == half) return;
+    const float x = float(462 + std::int32_t(m.load32(kBossGauge + kBossSlide)));
+    for (const auto &[key, g] : extra)
+        for (std::size_t i = 0; i + 1 < g.v.size(); i++) {
+            const Vertex2D &a = g.v[i], &b = g.v[i + 1];
+            if (a.pf != 2 || a.x != x || b.x != x + 8.0f || a.y != float(139 - h) || b.y != 139.0f || b.pos != a.pos + 16u) continue;
+            const std::uint32_t uv = a.pos - 8u;
+            if (m.load16(uv) != 248u || m.load16(uv + 2u) != std::uint16_t(128 - h) || m.load16(uv + 18u) != 128u) continue;
+            m.store16(a.pos + 2u, std::uint16_t(139 - half));
+            m.store16(uv + 2u, std::uint16_t(128 - half));
+            scenes::acted(scenes::kHealthBars, kernel().vcount());
+            return;
+        }
+}
+
 // The extra frame, once RAM is saved (and the camera's next place known).
 void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     OverheadTimer extra_timer;
     scenes::at(rt.memory().load32(kStage), rt.memory().load32(kStageArea), kernel().vcount());
+    health_bars_half(rt);
     // Active pool clocks (advanced by exactly 1.0 since the previous real frame) read
     // half way to their next value. ALJIBAXC_FPS60_ANIM=0 turns this off (diagnostics).
     static const bool interp_anim = fix_on("ALJIBAXC_FPS60_ANIM");

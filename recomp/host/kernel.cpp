@@ -115,7 +115,7 @@ int Kernel::terminate_thread(SceUID uid) {
     if (!t || t == cur_) return int(err::kUnknownThread);
     for (auto &[id, s] : semas_) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), uid), s.waiters.end());
     for (auto &[id, e] : evfs_) e.waiters.erase(std::remove(e.waiters.begin(), e.waiters.end(), uid), e.waiters.end());
-    t->frames.clear(); t->wait = WaitType::None; t->state = Thread::Dormant;
+    t->frames.clear(); t->wait = WaitType::None; t->poll_addr = 0; t->state = Thread::Dormant;
     return 0;
 }
 
@@ -278,13 +278,58 @@ void Kernel::block(AllegrexContext &c, WaitType w, bool allow_cb, std::uint64_t 
     schedule(c);
 }
 
+// Whether the nap returning to `ra` sits in a loop that does nothing else, by its instructions:
+//   back: [li a0,n;] jal sceKernelDelayThread; (li a0,n | nop)   ra: b back                       for ever
+//                                                                ra: lui r; lw r,x(r); bnez r,back  until *x == 0
+// poll_addr: x, or 0 for the first. Anything else is not matched, and naps as asked.
+bool Kernel::nap_loop(std::uint32_t ra, std::uint32_t &poll_addr) const {
+    const auto &m = rt_->memory();
+    poll_addr = 0;
+    if ((ra & 3u) != 0u || !m.contains(ra - 12u, 28u)) return false;
+    const auto li_a0 = [](std::uint32_t w) { return (w >> 16u) == 0x2404u; };        // addiu a0,zero,n
+    if ((m.load32(ra - 8u) >> 26u) != 3u) return false;                              // jal
+    const std::uint32_t slot = m.load32(ra - 4u);
+    if (slot != 0u && !li_a0(slot)) return false;
+    const auto back = [&](std::uint32_t at, std::uint32_t w) {
+        const std::uint32_t to = at + 4u + (std::uint32_t(std::int32_t(std::int16_t(w & 0xFFFFu))) << 2u);
+        return m.load32(at + 4u) == 0u && (to == ra - 8u || (to == ra - 12u && li_a0(m.load32(ra - 12u))));
+    };
+    const std::uint32_t w0 = m.load32(ra);
+    if ((w0 >> 16u) == 0x1000u) return back(ra, w0);                                 // beq zero,zero
+    const std::uint32_t w1 = m.load32(ra + 4u), w2 = m.load32(ra + 8u), r = (w0 >> 16u) & 31u;
+    if ((w0 >> 21u) != 0x1E0u || r == 0u) return false;                              // lui r
+    if ((w1 >> 16u) != ((0x23u << 10u) | (r << 5u) | r)) return false;               // lw r,x(r)
+    if ((w2 >> 16u) != ((0x05u << 10u) | (r << 5u)) || !back(ra + 8u, w2)) return false;   // bne r,zero
+    const std::uint32_t x = (w0 << 16u) + std::uint32_t(std::int32_t(std::int16_t(w1 & 0xFFFFu)));
+    if ((x & 3u) != 0u || !m.contains(x, 4u)) return false;
+    poll_addr = x;
+    return true;
+}
+
+// Symphony of the Night waits for each frame with sceKernelDelayThread(1) in a loop, until its vblank
+// interrupt clears a word, and keeps a thread that only naps 100 us for ever. Taken literally that
+// was ~16,000 waits a vblank (the main game: ~6), and on the real-time clock, where waits this short are
+// spun, one core busy all the time. The PSP never woke a thread that fast (PPSSPP: 210 us at least).
+// ALJIBAXC_NAPS=0: every nap as asked, as before.
+void Kernel::nap(AllegrexContext &c, bool allow_cb, std::uint32_t us) {
+    static const bool off = [] { const char *e = std::getenv("ALJIBAXC_NAPS"); return e && *e == '0'; }();
+    std::uint64_t delay = std::max<std::uint32_t>(us, 1u);
+    std::uint32_t poll = 0;
+    if (merge_naps_ && !off && delay < 200u && next_vblank_ > now_ + delay && nap_loop(c.gpr[31], poll) &&
+        (poll == 0u || rt_->memory().load32(poll) != 0u)) {
+        delay = next_vblank_ - now_;
+        cur_->poll_addr = poll;
+    }
+    block(c, WaitType::Delay, allow_cb, delay);
+}
+
 void Kernel::wake(Thread &t, std::uint32_t result) {
     if (!is_waiting(t)) return;
     if (t.timeout_ptr && t.wake_at) {
         std::uint64_t left = t.wake_at > now_ ? t.wake_at - now_ : 0;
         rt_->memory().store32(t.timeout_ptr, std::uint32_t(left));
     }
-    t.wait = WaitType::None; t.wake_at = 0; t.wait_obj = -1;
+    t.wait = WaitType::None; t.wake_at = 0; t.wait_obj = -1; t.poll_addr = 0;
     if (!t.frames.empty() && t.frames.front().saved_state == Thread::Waiting) {
         t.frames.front().saved.gpr[2] = result;          // woke while running a callback
         t.frames.front().saved_state = Thread::Ready;
@@ -468,7 +513,8 @@ void Kernel::process_timers() {
         for (auto &f : vblank_hooks_) f();
     }
     for (auto &[id, t] : threads_) {
-        if (!is_waiting(*t) || !t->wake_at || now_ < t->wake_at) continue;
+        if (!is_waiting(*t) || !t->wake_at) continue;
+        if (now_ < t->wake_at && (t->poll_addr == 0u || rt_->memory().load32(t->poll_addr) != 0u)) continue;   // nap
         if (t->wait == WaitType::Delay || t->wait == WaitType::Audio) { t->timeout_ptr = 0; wake(*t, 0); continue; }
         for (auto &[sid, s] : semas_) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), id), s.waiters.end());
         for (auto &[eid, e] : evfs_) e.waiters.erase(std::remove(e.waiters.begin(), e.waiters.end(), id), e.waiters.end());

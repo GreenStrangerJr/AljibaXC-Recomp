@@ -27,7 +27,7 @@ set(FRAMEWORK decoder deflate elf32 guest_memory interpreter nid_registry runtim
 list(TRANSFORM FRAMEWORK PREPEND "${PSPRECOMP_DIR}/src/")
 list(TRANSFORM FRAMEWORK APPEND ".cpp")
 
-set(ALJIBAXC_HOST_SOURCES main.cpp release.cpp kernel.cpp hle_kernel.cpp hle_io.cpp hle_av.cpp hle_system.cpp vfpu_ext.cpp iso.cpp ge_soft.cpp sas.cpp audio_out.cpp atrac.cpp mpeg.cpp crash_win.cpp fps60.cpp debug_objects.cpp debug_warp.cpp debug_flags.cpp game_fixes.cpp rondo_fixes.cpp native_menu.cpp frontend.cpp settings.cpp postfx.cpp cow_snapshot.cpp paths.cpp anim_trace.cpp write_probe.cpp quad_probe.cpp write_watch.cpp input_replay.cpp sotn_overlays.cpp sotn_options.cpp
+set(ALJIBAXC_HOST_SOURCES main.cpp release.cpp kernel.cpp hle_kernel.cpp hle_io.cpp hle_av.cpp hle_system.cpp vfpu_ext.cpp iso.cpp ge_soft.cpp sas.cpp audio_out.cpp atrac.cpp mpeg.cpp crash_win.cpp fps60.cpp debug_objects.cpp debug_warp.cpp debug_flags.cpp game_fixes.cpp local_coop.cpp rondo_fixes.cpp rondo_scenes.cpp native_menu.cpp frontend.cpp settings.cpp postfx.cpp cow_snapshot.cpp paths.cpp anim_trace.cpp write_probe.cpp quad_probe.cpp write_watch.cpp input_replay.cpp sotn_overlays.cpp sotn_options.cpp
     pk/save_data/aes128.cpp pk/save_data/savedata_crypto.cpp pk/save_data/param_sfo.cpp pk/crypto_keys_builtin.cpp
     ../third_party/tiny_aes/aes.c gpu_raster.cpp ${FRAMEWORK})
 if(ANDROID)

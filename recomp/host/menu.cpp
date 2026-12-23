@@ -6,6 +6,7 @@
 #include "kernel.hpp"
 #include "paths.hpp"
 #include "platform_sdl.hpp"
+#include "rondo_scenes.hpp"
 #include "saves.hpp"
 #include "settings.hpp"
 #include "yakumo_video.hpp"
@@ -496,6 +497,23 @@ static const char *stage_name(int stage) {
     static const char *const names[] = {"0", "1", "2", "2'", "3", "3'", "4", "4'", "5", "5'", "6", "7", "8"};
     return stage >= 0 && stage < int(sizeof names / sizeof names[0]) ? names[stage] : "?";
 }
+// Paused, Rondo of Blood: its cutscenes, to play one (rondo_scenes.cpp). True when one was asked for.
+static bool scene_window() {
+    const std::vector<std::string> names = rondo_scene_names();
+    if (names.empty()) return false;
+    ImGui::SetNextWindowPos(ImVec2(8, ImGui::GetIO().DisplaySize.y - 8), ImGuiCond_Always, ImVec2(0, 1));
+    ImGui::SetNextWindowBgAlpha(0.85f);
+    ImGui::Begin("Cutscenes", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                           ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoCollapse);
+    bool asked = false;
+    for (int k = 0; k < int(names.size()); k++)
+        if (ImGui::Button(names[std::size_t(k)].c_str(), ImVec2(200, 0))) { rondo_scene_request(k); asked = true; }
+    if (const std::string status = rondo_scene_status(); !status.empty()) ImGui::TextUnformatted(status.c_str());
+    ImGui::TextDisabled("Changes the stage reached in the save.");
+    ImGui::End();
+    return asked;
+}
+
 static bool warp_window() {
     static int stage = 1, area = 0;
     static bool keep_save = true;
@@ -636,6 +654,7 @@ int SettingsMenu::debug_pause(const std::string &info, bool labels) {
         ImGui::TextDisabled("F5 resume   F6 next picture   Shift+F6 next real frame (hold to repeat)   F4 labels");
         ImGui::End();
         if (warp_window()) result = 0;   // a warp was asked for: the game runs on to it
+        if (scene_window()) result = 0;
         subweapon_window();
         ImGui::Render();
         m.renderer->set_ui_draw_data(ImGui::GetDrawData());

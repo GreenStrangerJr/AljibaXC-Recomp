@@ -271,3 +271,63 @@ core, threading the draw path is not worth more work on this device and the rema
   thread's half (decode + record copy + hand-over) costs more than the half it hands off; a fast second core does not help.
 - Decision: no further work on threading the draw path for the slow phone. The worker stays opt-in (`ALJIBAXC_RENDER_THREAD=1`) as a test aid;
   next lever is the compiler side (option D: PGO/ThinLTO, `-fno-plt`, hidden visibility), then the small cuts (slice C, B3, sink trim).
+
+## 12. Second core, command stream: design and first test (2026-12-23, code read only, nothing built)
+
+The render worker moved only the back half of a draw and copied ~1 KB per draw. Form (b) of section 11 was never built: the cut goes at
+`g_video->ge_command(pc, cmd, data)` (hle_av.cpp, `ge_run`), after every fps60 rewrite. Three words per command cross over; `GeState`, decode,
+culling and `VulkanRenderer::submit` all run on the second thread. The walker, fps60 and the GE interrupts stay on the game thread.
+
+**Arithmetic (slow phone; shares from the L0 profile, today's 38.7 ms per game frame).** What moves is 22% (section 11) to 30% (`draw_primitive` 27.8 +
+`ge_command` 1.9) of the thread: 8.5-11.6 ms. Left: 27-30 ms, plus the hand-over (guess 1-2 ms) and waits at the barriers (guess 0-2 ms):
+**about 28-34 ms against 33.3. It may just reach 60; it is not certain.**
+
+**Order of events (fps60.cpp).** E = extra list, R = real list:
+frame start runs E -> tick 1 -> draw block -> H1: vblank, swap, runs R -> tick 2 -> H2: RAM snapshot, extra draw -> H1: E kept, RAM restored.
+
+**Barriers (the second thread must be empty) in the first version:** before the draw block after tick 1 (may rewrite what E reads), before the H2 snapshot
+(the extra draw may rewrite what R reads), before RAM is restored or copied back (`g_cow.restore`, `copy_in`, `restore_shared`), before present / flip /
+`write_back_frame` / readbacks / settings changes, at a block transfer. So E overlaps its own walk + tick 1, R its own walk + tick 2. The ticks are
+short (the game's code is ~15% of the thread), so the waits decide the gain: the main unknown.
+
+**Shared state to carry in the stream or settle first:** the frame role (`set_frame_role` -> `smooth_pose`/`even_pose`), `note_drew_3d` (read by H1),
+`begin_display_list` / `list_done` / `new_frame_`, `guest_memory_changed` on a resumed list, `stats` and perf counters, diagnostics (picks, traces,
+drawcap: synchronous when on). Unproven assumption: ticks 1 and 2 do not write vertices, indices, palettes or textures the running list reads.
+
+**Step 1, no second thread (`ALJIBAXC_GE_STREAM=1`, off by default):** `ge_run` fills a buffer; the same thread plays it at the end of the run, or, with
+`=2`, only at the next barrier. Gives: (1) the true split, walk against play; (2) the time between a list's end and its barrier; (3) with `=2`, proof
+that late reads are safe: the Windows replay must stay byte-identical (144 of 144).
+Go on only if, on the slow phone, walk + the rest + max(0, play - overlap) stays below 31 ms per game frame, and the replay is identical.
+**Step 2:** the second thread (off the slowest cluster, as the render worker), check mode = step 1. Pass: new frames/s median clearly above 44 on the
+same route; replays identical; no hang at pause, sleep/wake, game switch.
+**If step 1 fails on waits:** copy the vertex ranges out, so the barriers can move later (~0.7 MiB per frame, estimate in PERFORMANCE.md).
+
+**Step 1 status (2026-12-23): coded, off by default, compiled with the NDK clang only; not built, run or replayed.** `YakumoVideo::stream_play`
+(yakumo_video.cpp), `ge_barrier` (backends.hpp), barriers in fps60.cpp, a `stream` part in the `[perf]` line. As built:
+- `=2` holds commands back only in frames with the 60 fps extra frame; elsewhere, and after a block transfer, they run at the end of the run.
+- There is no hook between tick 1 and the draw block (a new one needs the game code generated again), so E is played at H1, *after* that draw block:
+  later than the design's barrier. If that shows changed reads, the hook is needed and E's gap is shorter than measured.
+- Shared words (`restore_shared`) are a barrier inside the run when there are any.
+- `ALJIBAXC_GE_STREAM_CHECK=1` (with 2) copies user RAM after each run and names every held draw whose vertices, indices, texture or palette changed.
+  Indexed draws: the span is estimated from the decoded vertex count. Draws culled before the sink are not checked.
+- `wait` in the log is a projection: play that fits neither in the walk nor in the gap. Hand-over cost and cache effects of a real thread are not in it.
+  Main thread per game frame with a second core = today's work - play + wait + hand-over.
+- The state-only shadow renderer (frame dumps) still runs for every command on the walk side.
+Run: `tools\replay_stream.ps1 -Rec <stage0.rec>` (Windows), then `android_capture.ps1 -Test stream2` against `clean`.
+
+**First Windows replay (2026-12-23, stage 0 recording, 1800 frames): not a pass yet.** `=1` and `=2`: 144 of 144 pictures identical, game state matched.
+But the pictures were every 10th frame, and real and extra frames alternate, so probably only one kind was compared (the script now demands an odd step).
+The check found 4 changed reads in 2 frames (v1125, v1180): texture 0972A340 and its palette 09729E80, rewritten before the late draw. None in the heavy part.
+What rewrites them is not established. Heavy part, five 2-second windows of `=2`, three replays running at once: walk 1.1-1.3, play 3.0-5.6, gap 0.9-1.4,
+wait 0.8-3.0 ms per game frame, so 47-72% of play fits beside the game thread. PC ratios, not the phone's.
+
+**Second Windows replays and first run on the slow phone (2026-12-23): pictures pass, speed gate not met at 2x.** Windows: every frame f1000-f1060 (61) and every 11th of
+f300-f1730 (131) identical in both modes, so both kinds of frame were compared; same 4 changed reads. Picture number = vblank - about 70, so v1125 was inside
+the every-frame range, v1180 was not. The writer of that texture is still unknown; a real thread needs a barrier there.
+Phone, `=2`, gpu_res 2, 17 heavy windows, medians per game frame: busy 42.6 ms (all time not idle, GPU waits included), walk 3.5, play 11.5, gap 4.0, wait 3.4.
+Projected with a second core (busy - play + wait, no hand-over cost): 34.9 ms (32.2-40.4), under 31 ms in 0 of 17 windows, under 33.3 in 2.
+With no waiting at all: 31.7 ms. So about 45 -> at most 57 new pictures/s at the median, not 60.
+Confounded by resolution: the earlier run without the stream at gpu_res 1 had busy 39.3 and present 4.1 against 8.1 ms (other route). `stream2-res1` repeats this at 1x.
+
+**Parked (2026-12-23): 1.03 comes first. The step 1 code and `replay_stream.ps1` were taken out of the tree
+(kept outside it as a patch); the file names above refer to that patch. Next step when resumed: the `stream2-res1` run, then decide.**

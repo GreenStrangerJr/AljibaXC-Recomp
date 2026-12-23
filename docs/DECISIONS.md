@@ -201,5 +201,14 @@ no change to generated code, no new hooks, the same for both renderers. The blac
 the user's choice: 60 was too long in play; a video of the console shows about 14 at the first cut of stage 1. Fade lengths stay the port's (36 vblanks, about 0.6 s; the console's
 System Card fade is longer). Black applies to cuts inside a stage only: not to doors that scroll, stage starts or deaths.
 Off switches: ALJIBAXC_RONDO_FADE=0, ALJIBAXC_RONDO_ROOM_BLACK=0 (or another number of vblanks), ALJIBAXC_RONDO_CD_WAIT=0,
-ALJIBAXC_RONDO_SCENE_LOADS=0. The prologue's loading times are a table measured from a PC Engine video, for that scene only:
-no guessed delay for scenes that were not measured.
+ALJIBAXC_RONDO_SCENE_LOADS=0. The loading times are tables measured in PC Engine videos, one per scene (all ten
+cutscenes since 2026-12-23): no guessed delay. In Terah's scenes the port's music is early, so part of the loads is left out there:
+in step with the music matters more than the length of each black moment.
+
+## 2026-12-23 BOSS RUSH for two on one machine: the game's own ad hoc mode with a stand-in partner (prototype, off by default)
+One game, one screen, instead of two instances joined by an emulated ad hoc link: the wish is a shared screen, and the game already spawns
+both characters, scales the enemies' choice of target and keeps two health bars. The host is the "host" PSP; the partner's few messages
+are written into the receive buffer, and player 2 is made a second local player by putting its globals in player 1's place while its code
+runs (local_coop.cpp). No new AOT hooks: five functions are wrapped by address, reached because their callers are in other units.
+Rejected: building real packets for the PDP calls (sequence numbers and checksums for nothing). ALJIBAXC_LOCAL2P=1 turns it on; without
+it nothing is wrapped. European disc only: the addresses have no US counterpart yet.

@@ -22,7 +22,7 @@ struct HostConfig {
     bool verbose = false;
     // scripted input: frame range -> buttons
     struct Press { unsigned from, to; std::uint32_t buttons; };
-    std::vector<Press> presses;
+    std::vector<Press> presses, presses2;   // --press, --press2 (player 2)
 };
 HostConfig &config();
 // The SDK version the game reported (sceKernelSetCompiledSdkVersion), 0 if none.

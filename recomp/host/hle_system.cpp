@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include "kernel.hpp"
+#include "local_coop.hpp"
 
 namespace fs = std::filesystem;
 namespace aljibaxc {
@@ -367,9 +368,22 @@ void register_system(Binder &b) {
         (*next)(c, 0);
     });
     for (const char *n : {"sceNetAdhocPdpCreate", "sceNetAdhocPdpDelete", "sceNetAdhocPdpSend", "sceNetAdhocPdpRecv",
-                          "sceNetAdhocPtpOpen", "sceNetAdhocPtpClose", "sceNetAdhocPtpSend", "sceNetAdhocPtpRecv",
-                          "sceNetAdhocPtpFlush", "sceNetAdhocPtpAccept", "sceNetAdhocPtpListen", "sceNetAdhocPtpConnect"})
+                          "sceNetAdhocPtpOpen", "sceNetAdhocPtpClose",
+                          "sceNetAdhocPtpAccept", "sceNetAdhocPtpListen", "sceNetAdhocPtpConnect"})
         b.bind("sceNetAdhoc", n, [kNetErr](Runtime &, AllegrexContext &c) { ret(c, kNetErr); });
+    // BOSS RUSH for two on this machine (local_coop.cpp): the blocks the two PSPs exchange. What is
+    // sent (course, order, character) is taken; the only one the host waits for is the partner's character.
+    for (const char *n : {"sceNetAdhocPtpSend", "sceNetAdhocPtpFlush"})
+        b.bind("sceNetAdhoc", n, [kNetErr](Runtime &, AllegrexContext &c) { ret(c, local_coop_active() ? 0u : kNetErr); });
+    b.bind("sceNetAdhoc", "sceNetAdhocPtpRecv", [kNetErr](Runtime &rt, AllegrexContext &c) {
+        auto &m = rt.memory();
+        if (!local_coop_active() || !m.contains(arg(c, 2), 4)) { ret(c, kNetErr); return; }
+        const std::uint32_t to = arg(c, 1), size = m.load32(arg(c, 2));
+        if (size < 4u || !m.contains(to, size)) { ret(c, kNetErr); return; }
+        m.zero(to, size);
+        m.store32(to, local_coop_partner_character());
+        ret(c, 0);
+    });
     b.bind("sceNetAdhocMatching", "sceNetAdhocMatchingInit", [](Runtime &, AllegrexContext &c) { ret(c, 0); });
     b.bind("sceNetAdhocMatching", "sceNetAdhocMatchingTerm", [](Runtime &, AllegrexContext &c) { ret(c, 0); });
     for (const char *n : {"sceNetAdhocMatchingCreate", "sceNetAdhocMatchingStart", "sceNetAdhocMatchingStop",

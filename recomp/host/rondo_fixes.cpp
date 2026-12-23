@@ -20,17 +20,18 @@
 //    The port returns at once and loads the file while the scene goes on (13 vblanks in the
 //    intro). FRAME repeats until the track plays. Stage music (looping) and the short jingles
 //    (bgm/BGM_*) are not waited for. ALJIBAXC_RONDO_CD_WAIT=0: no waiting.
-// 4. The prologue ahead of its music. The PC Engine went black between two shots to load the
+// 4. Cutscenes ahead of their music. The PC Engine went black between two shots to load the
 //    next one from the CD, and the music, a CD track, played on; the port cuts at once and is
-//    2.5 seconds early by the last shot (Richter's Item Crash). Each shot is held back, in
-//    black, by what the PC Engine took, measured shot by shot against the same music.
+//    0.3 to 2.6 seconds early by a scene's last shot (2.6 in the prologue: Richter's Item Crash).
+//    Each shot is held back, in black, by what the PC Engine took, measured shot by shot in
+//    videos of it. The opening is as the port has it.
 //    ALJIBAXC_RONDO_SCENE_LOADS=0: no loading times.
 #include "rondo_fixes.hpp"
 #include "kernel.hpp"
 #include "release.hpp"
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
+#include <vector>
 
 namespace aljibaxc {
 namespace {
@@ -57,20 +58,38 @@ constexpr std::uint32_t kFadeFrom = 0x57C, kFadeTo = 0x580, kFadeLength = 0x584,
 constexpr std::uint32_t kFadeStop = 2, kFadePause = 3;                 // kFadeKind: fade out, then stop or pause
 constexpr std::uint32_t kPlay = 1, kLoop = 2, kPaused = 4;             // the player's flags
 constexpr std::uint32_t kPlaying = 0x0F;                               // its state; 1 to 0x0E: opening and loading
-constexpr std::uint32_t kModeStage = 5, kModeScene = 0x0A;
-constexpr std::uint32_t kPictureKept = 4;                              // keep_picture as the screen is cleared
+constexpr std::uint32_t kModeStage = 5, kModeScene = 9, kModePrologue = 0x0A;
 constexpr unsigned kPauseSettles = 10;                                 // vblanks; queued sound is out by then
 constexpr unsigned kUnseenFrames = 4;
 constexpr unsigned kLongestWait = 120;                                 // vblanks, for a track that never starts
 
-// The prologue (bgm/CD_004): the script's frame at each cut, and the vblanks the PC Engine
-// took to load the shot, beyond the 4 for which the port keeps the old picture.
+// The scenes, known by their CD track: the script's frame at each change of shot, and the vblanks
+// the PC Engine took to load the shot, beyond the 4 for which the port keeps the old picture
+// (0: black for those 4 only). `start`: how much later than in the port the first shot came,
+// against the music.
 struct ShotLoad { std::uint16_t frame, vblanks; };
-constexpr char kPrologueTrack[] = "bgm/CD_004";
-constexpr unsigned kPrologueStart = 10;                                // from the track playing to its first note
-constexpr ShotLoad kPrologueLoads[] = {
-    {176, 1}, {576, 10}, {960, 2}, {1248, 5}, {1512, 4}, {1552, 4}, {1592, 4}, {1632, 4}, {1808, 14}, {2016, 2},
-    {2080, 6}, {2208, 10}, {2560, 45}, {2640, 8}, {2800, 4}, {2960, 4}, {3024, 4}, {3184, 6}, {3248, 8}};
+struct SceneLoads { const char *track; unsigned start; std::vector<ShotLoad> shots; };
+const SceneLoads kScenes[] = {
+    // The prologue
+    {"bgm/CD_004", 10, {{176, 1}, {576, 10}, {960, 2}, {1248, 5}, {1512, 4}, {1552, 4}, {1592, 4}, {1632, 4}, {1808, 14}, {2016, 2},
+                        {2080, 6}, {2208, 10}, {2560, 45}, {2640, 8}, {2800, 4}, {2960, 4}, {3024, 4}, {3184, 6}, {3248, 8}}},
+    // Maria's rescues (their names start as Richter's do: first). SISTR is Terah, TERAH is Iris.
+    // Terah's track starts 14 vblanks early in the port, for both characters: the loads
+    // (1, 9, 7 here; 1, 9, 9 for Richter) make up for that first, and what is left is added.
+    {"bgm/SISTR_RESQ_M", 0, {{576, 0}, {944, 0}, {1904, 3}}},
+    {"bgm/TERAH_RESQ_M", 3, {{256, 1}, {1120, 8}, {1328, 10}, {1424, 5}, {1600, 8}}},
+    {"bgm/ANET_RESQ_M", 2, {{816, 11}, {1264, 0}, {1440, 3}, {1704, 12}, {2192, 11}, {2576, 2}, {2896, 0}}},
+    // Richter's rescues
+    {"bgm/MARIA_RESQ", 15, {{1056, 0}, {1584, 0}, {2176, 14}, {2400, 0}, {3696, 6}, {3784, 14}, {3912, 8}, {4224, 3}, {4624, 2}}},
+    {"bgm/SISTR_RESQ", 0, {{512, 0}, {896, 0}, {1952, 5}}},
+    {"bgm/TERAH_RESQ", 3, {{256, 1}, {1056, 6}, {1216, 4}, {1280, 4}, {1440, 7}}},
+    {"bgm/ANET_RESQ", 2, {{368, 7}, {1056, 1}, {2112, 8}, {2480, 7}, {2864, 6}, {3344, 1}}},
+    // Dracula and Annette
+    {"bgm/CD_019", 5, {{960, 2}, {5632, 6}, {6080, 7}, {6592, 8}}},
+    // The endings, Richter and Maria
+    {"bgm/CD_020", 3, {{384, 7}, {1056, 2}, {1424, 9}, {2304, 3}, {3072, 8}, {4560, 6}, {5232, 9}, {6064, 8}, {6256, 7}, {6656, 7}, {7600, 6}}},
+    {"bgm/CD_021", 2, {{320, 5}, {960, 14}, {1280, 9}, {2240, 13}, {2720, 12}, {4928, 8}, {5376, 6}, {6560, 14}, {7040, 0}, {7552, 1}, {8128, 11}}},
+};
 
 class RondoFixes {
 public:
@@ -132,24 +151,25 @@ private:
         return true;
     }
 
-    // True while the prologue's picture is to be black: a shot is loading.
+    // True while a scene's picture is to be black: a shot is loading.
     bool shot_loading(bool track_loads) {
-        const std::uint32_t before = kept_;
-        kept_ = m_.load32(a_.keep_picture);
-        if (m_.load8(a_.mode) != kModeScene || !track_is(kPrologueTrack)) { scene_left_ = 0; opening_ = false; return false; }
-        if (track_loads) { opening_ = true; return true; }
+        const std::uint32_t mode = m_.load8(a_.mode);
+        const SceneLoads *scene = nullptr;
+        if (mode == kModeScene || mode == kModePrologue)
+            for (const SceneLoads &s : kScenes) if (track_is(s.track)) { scene = &s; break; }
+        if (!scene) { scene_left_ = 0; opening_ = false; shot_ = 0; return false; }
+        if (track_loads) { opening_ = true; shot_ = 0; return true; }
         if (scene_left_) return --scene_left_ != 0u;
-        unsigned loads = 0;
-        if (opening_) loads = kPrologueStart;
-        else if (kept_ == kPictureKept && before != kPictureKept) {
-            const std::uint32_t frame = m_.load8(a_.script) | std::uint32_t(m_.load8(a_.script + 1u)) << 8;
-            for (const ShotLoad &shot : kPrologueLoads) if (shot.frame == frame) loads = shot.vblanks;
-            log(loads ? "shot loads, script frame" : "unknown shot, script frame", frame);
-        }
+        const std::uint32_t frame = m_.load8(a_.script) | std::uint32_t(m_.load8(a_.script + 1u)) << 8;
+        if (opening_) scene_left_ = scene->start + kUnseenFrames;
+        else if (frame != shot_)                     // the script stands still while a shot loads: once each
+            for (const ShotLoad &shot : scene->shots)
+                if (shot.frame == frame) {
+                    shot_ = frame; scene_left_ = shot.vblanks + kUnseenFrames;
+                    log("shot loads, script frame", frame);
+                }
         opening_ = false;
-        if (!loads) return false;
-        scene_left_ = loads + kUnseenFrames;
-        return true;
+        return scene_left_ != 0u;
     }
 
     bool track_loading() {
@@ -196,7 +216,7 @@ private:
     psprecomp::GuestMemory &m_;
     const Addresses &a_;
     bool fade_on_ = true, cd_wait_on_ = true, scene_loads_on_ = true, opening_ = false, restore_ = false, repeating_ = false, covered_ = false;
-    std::uint32_t full_ = 0, left_ = 0, submode_ = 0, kept_ = 0;
+    std::uint32_t full_ = 0, left_ = 0, submode_ = 0, shot_ = 0;
     unsigned room_black_ = 10, black_left_ = 0, scene_left_ = 0, waited_ = 0, paused_for_ = 0, still_for_ = 0;
 };
 

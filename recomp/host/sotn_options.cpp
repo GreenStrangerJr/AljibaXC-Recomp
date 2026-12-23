@@ -4,6 +4,7 @@
 // names follow the sotn-decomp project's (main_psp), the code here is written
 // from PS.ELF's own instructions.
 #include "sotn_options.hpp"
+#include "kernel.hpp"
 #include "release.hpp"
 #include "settings.hpp"
 #include <algorithm>
@@ -113,6 +114,7 @@ void hook_draw_solid_rect(psprecomp::Runtime &rt, AllegrexContext &c) {
 }  // namespace
 
 void install_sotn_options(psprecomp::Runtime &rt) {
+    kernel().set_merge_naps(true);                                 // its wait for each frame (kernel.cpp nap)
     rt.register_function(kGetWallpaperIndex, &hook_get_wallpaper_index, "sotn_wallpaper_index");
     g_orig_load_wallpaper = rt.lookup_function(kLoadWallpaper);
     if (g_orig_load_wallpaper) rt.register_function(kLoadWallpaper, &hook_load_wallpaper, "sotn_load_wallpaper");

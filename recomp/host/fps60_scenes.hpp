@@ -17,8 +17,8 @@
 
 namespace aljibaxc::fps60_scenes {
 
-enum Fix { kMatrixTurn, kTrailParked, kBallCore, kShaftOrbs, kKeepNewModel, kBackdrop, kGlyphs, kLastAge, kShotHold, kRideCam, kNodeFlags, kOwnerFar, kBoneAccel, kNotesCrash, kPhoenixExit, kTurtleShell, kPhoenixLift, kDragonPath, kJumpSplash, kFreezeHold, kPlayerMirror, kSnakeStop, kWhirlBones, kHitBurst, kFixes };
-inline constexpr const char *kNames[kFixes] = {"MATRIX_TURN", "TRAIL_PARKED", "BALL_CORE", "SHAFT_ORBS", "KEEP_NEW_MODEL", "BACKDROP", "GLYPHS", "LAST_AGE", "SHOT_HOLD", "RIDE_CAM", "NODE_FLAGS", "OWNER_FAR", "BONE_ACCEL", "NOTES_CRASH", "PHOENIX_EXIT", "TURTLE_SHELL", "PHOENIX_LIFT", "DRAGON_PATH", "JUMP_SPLASH", "FREEZE_HOLD", "PLAYER_MIRROR", "SNAKE_STOP", "WHIRL_BONES", "HIT_BURST"};
+enum Fix { kMatrixTurn, kTrailParked, kBallCore, kShaftOrbs, kKeepNewModel, kBackdrop, kGlyphs, kLastAge, kShotHold, kRideCam, kNodeFlags, kOwnerFar, kBoneAccel, kNotesCrash, kPhoenixExit, kTurtleShell, kPhoenixLift, kDragonPath, kJumpSplash, kFreezeHold, kPlayerMirror, kSnakeStop, kWhirlBones, kHitBurst, kHealthBars, kFixes };
+inline constexpr const char *kNames[kFixes] = {"MATRIX_TURN", "TRAIL_PARKED", "BALL_CORE", "SHAFT_ORBS", "KEEP_NEW_MODEL", "BACKDROP", "GLYPHS", "LAST_AGE", "SHOT_HOLD", "RIDE_CAM", "NODE_FLAGS", "OWNER_FAR", "BONE_ACCEL", "NOTES_CRASH", "PHOENIX_EXIT", "TURTLE_SHELL", "PHOENIX_LIFT", "DRAGON_PATH", "JUMP_SPLASH", "FREEZE_HOLD", "PLAYER_MIRROR", "SNAKE_STOP", "WHIRL_BONES", "HIT_BURST", "HEALTH_BARS"};
 
 // One row for each place a correction runs in.
 struct Scene { Fix fix; std::uint32_t stage, area; };
@@ -109,6 +109,9 @@ inline constexpr Scene kScenes[] = {
     // The burst where Richter's whip hits (report_047, stage 2 area 9): particles on their last age,
     // as LAST_AGE. Every stage: the player's own weapon, known by the particles' types.
     {kHitBurst, kAnyStage, kAnyArea},
+    // The fill of the player's and the boss's health bars, which the game moves in tick 2 only
+    // (health_bars_half). Every stage: known by the values the game draws them from.
+    {kHealthBars, kAnyStage, kAnyArea},
 };
 
 inline std::uint32_t g_stage = ~0u, g_area = ~0u;        // as of the extra frame being built

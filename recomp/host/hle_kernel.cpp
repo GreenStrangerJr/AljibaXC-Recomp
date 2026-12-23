@@ -124,10 +124,10 @@ void register_kernel(Binder &b) {
     b.bind("ThreadManForUser", "sceKernelDelayThread", [](Runtime &, AllegrexContext &c) {
         static const bool trace = std::getenv("ALJIBAXC_TRACE_AUDIO") != nullptr;
         if (trace) std::fprintf(stderr, "[delay] t=%.1f ms %s %u us\n", double(K().now_us()) / 1000.0, K().current()->name.c_str(), arg(c, 0));
-        K().block(c, WaitType::Delay, false, std::max<std::uint32_t>(arg(c, 0), 1));
+        K().nap(c, false, arg(c, 0));
     });
     b.bind("ThreadManForUser", "sceKernelDelayThreadCB", [](Runtime &, AllegrexContext &c) {
-        K().block(c, WaitType::Delay, true, std::max<std::uint32_t>(arg(c, 0), 1));
+        K().nap(c, true, arg(c, 0));
     });
     b.bind("ThreadManForUser", "sceKernelGetThreadId", [](Runtime &, AllegrexContext &c) { ret(c, std::uint32_t(K().current()->uid)); });
     b.bind("ThreadManForUser", "sceKernelChangeThreadPriority", [](Runtime &, AllegrexContext &c) {

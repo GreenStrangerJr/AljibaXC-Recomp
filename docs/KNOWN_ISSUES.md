@@ -7,12 +7,12 @@ RESEARCH.md when it is fixed or explained.
 
 | Issue | Platforms | What is known |
 |---|---|---|
+| BOSS RUSH for two on one machine (ALJIBAXC_LOCAL2P=1): prototype, no real second controller tried yet | all | 2026-12-23: works on Windows with scripted input; real devices, Linux and Android not tried. By design: the camera follows player 1, so player 2 can leave the screen; either death ends the rush; `--record` keeps player 1's input only; European disc only. Grabs that hit player 2 outside its own update measure "last hit" against player 1's health |
 | No controller in Desktop Mode, keyboard only | Linux (Steam Deck) | Deck's controls act as keyboard/mouse in Desktop Mode unless Steam starts the program; external controllers did not work either (not investigated). Game Mode works |
 | LATENCY ADJUSTED at 4X choppy | Linux (Steam Deck Desktop Mode, Wayland) | 2026-11-26: 58-119 of 120 vblanks shown, present 6-8 ms, yet GPU 3-5 ms and CPU ~9 ms per frame; cause unconfirmed. Needs a replay comparison (docs/PERFORMANCE.md) |
 | Windows: icon not embedded (old) | Windows | 2026-11-27: the old icon.png build left the exe without an icon (ExtractIconEx: 0). 2026-12-19: icon now recomp/icon/aljibaxc_icon.png in every build; check the built exe with ExtractIconEx before closing |
 | About 4 s at 30 fps after the save screen loads | Linux (Steam Deck); others unchecked | `gap 2/2` in every Deck run, outside gameplay; not investigated |
 | Some enemies move at 30 fps in 60 fps mode | all | Draw-driven motion; not investigated per enemy |
-| Android: status bar stays after switching games | Android 1.03, seen on Android 13 | 2026-12-23 user report. Log: safe area stays 0,54 after `relaunch()`, 0,0 on a normal start; the old window is still closing (EXITING). Fix in AljibaXCActivity (`checkSystemBars`: looks again after each focus gain, asks again): compiled, not yet run on a device |
 | Android performance hints off | Android | Need a frame-rate-dependent target and device measurements |
 | Android: crackling sound | Android 1.00, 1.01 | 2026-12-20 user report, both releases. Hypothesis (code only): the device buffer is the system burst (192-256 frames), two buffers ahead = 8-11 ms margin in SDL's mixing thread; 1.02 sets a floor (`android_audio_min_frames`, unverified). New `ran dry` log lines separate game-side starvation. 2026-12-21: parked, not reproducible: the user heard no crackle on a mid-range phone or a fast handheld (1.01 release, buffer test runs); cause unknown, the floor stays the plan if it returns |
 | Android: poor DXC speed on a Mali handheld | Android 1.00, 1.01 | 2026-12-20 user reports. A slow phone (Mali GPU) measured 2026-12-20: Stage 0's heavy parts run 13-21 fps, CPU-bound on the game thread; 62% of it was `steady_clock::now()` called per GE command (a system call there). 1.02 test builds time the list work once per list run instead: the heavy part's new frames went from about 6-8 a second to about 12-18 (derived from `[gpu] status`; the fps figure counts presents and was misleading): still slow. 1.02 test build (repeat presents skipped on Android): Stage 0 heavy part 28-40 new frames/s on the slow phone (menus 60), smoother but not full speed; ~23 ms of CPU per new frame against 16.7 needed. Next: profile that build, 30 fps mode comparison. Other stages, other devices and other 1.01 slow spots not measured. That handheld not measured: capture procedure in docs/PERFORMANCE.md; other suspects (GPU compat on Mali, per-flip write-back, pass load/store) not supported by the slow phone data |
@@ -99,6 +99,9 @@ Open (60 fps, user 2026-12-14, alternate stages):
 
 ## Parked (decided not now)
 
+- BOSS DEMO: the recorded fights go wrong, at 30 and 60 fps (user: parked 2026-12-23, not critical). Cause found: the
+  demos need the PSP's own random numbers. A patch makes 11 of the 15 fights with a boss bar play out (30 fps, Linux); four
+  still drift. RESEARCH "Boss demos"; patch in `..\archive\boss-demos-20261223`.
 - Stage 4' raft ride, Maria's Cardinal Item Crash: the fireballs come down in uneven patterns
   (user, 2026-12-22, Windows, 60 fps, with the Phoenix corrections in). Undetermined whether it is ours
   or the original game's; parked by the user. Not investigated: not compared at 30 fps, on PPSSPP or on a PSP.

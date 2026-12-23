@@ -32,6 +32,9 @@ struct InputBackend {
     virtual ~InputBackend() = default;
     virtual std::uint32_t buttons(std::uint32_t frame) = 0;
     virtual void sticks(std::uint8_t &lx, std::uint8_t &ly) { lx = 128; ly = 128; }
+    // Player 2 (local_coop.cpp).
+    virtual std::uint32_t buttons2() { return 0; }
+    virtual void sticks2(std::uint8_t &lx, std::uint8_t &ly) { lx = 128; ly = 128; }
 };
 VideoBackend &video();
 AudioBackend &audio();

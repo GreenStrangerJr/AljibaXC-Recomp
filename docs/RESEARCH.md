@@ -3,6 +3,31 @@
 Verified findings worth not re-deriving. Each: date, what, evidence. The older
 history is in `recomp/README.md`.
 
+## 2026-12 Boss demos: the PSP's random numbers (parked 2026-12-23, not in the tree)
+
+Linux, headless, EU. All addresses module-relative. Patch, test scripts and traces: `..\archive\boss-demos-20261223`.
+- A demo (`replayN`, 16 of them, 0-15; the title screen's demo uses the same files) is a 0x30-byte header and one byte of
+  buttons per tick. Loaded at 0x9A2EC (menu) / 0x3CC54 (title) by 0x824F0; header pointer 0x480A3C, length at +8, position
+  0x47C3B8, playing 0x47C3B4; g_game_session (0x2EE470) is 2. Start (0x825FC, from 0x51DF4) puts header +0x10..+0x2C into
+  the VFPU's random registers RCX0-7 (0x153A8). Each player update takes the next byte (0x82690, called at 0x86080).
+- Cause: vfpu_ext.cpp has its own generator (xorshift32, one number of host state) and ignores RCX0-7, so the boss acts
+  differently from the recording. **Not a 60 fps fault**: the demos also fail at 30 fps in the recompilation (the 15 with a
+  boss bar, old generator: none played out cleanly; in two the player died and the demo never finished).
+- The PSP's generator (PPSSPP, MIPSVFPUUtils.cpp vrnd_generate): parts A-D from the low halves of RCX0-3 / RCX4-7, E from
+  bits 16-19 of each. A = 69069A+1; B xorshift 13,17,5; t = 2D+C+E; E = (C + (D>>1) + E) >> 32; C = D; D = t; result A+B+D.
+  vrndf1/2 use the low 23 bits, vectors are filled from the last element. `D>>1` looks odd (`2D` in t) but is right: with
+  `D<<1` the demos fail.
+- With it, at 30 fps: 1, 2, 3, 4, 5, 6, 8, 9, 10, 13, 14 play out (every input used, boss to 0, player never hit). 0 (Death,
+  stage 0) has no boss bar; its 60 and 30 fps pictures look alike and right.
+- Still wrong: 7 (area 60, first hit at input 4687 of 6319), 11 (area 89, 2786), 12 (area 100, 3746), 15 (area 89, 3627).
+  They follow for a long time first. Guess, NOT tested: rounding of the VFPU's dot product (sum with 2 extra bits), sin,
+  sqrt, 1/x, which the framework does with plain float maths. `pspmath.cpp` / `aot.sh` there are the start of that test (never run).
+  Exact versions of sin, sqrt, 1/x need PPSSPP's tables (in its source, GPL-2.0-or-later).
+- Not checked: per-tick comparison of 60 with 30 fps (only demo 0's pictures), the old recordings, Rondo / Symphony / Peke, Windows, Android,
+  a real PSP or PPSSPP. The patch as saved lost a test switch after the last build, so it has not itself been compiled.
+- The patch changes every random number in the game: recordings get an "rng psp" line, and one without it is replayed with
+  the old generator, so the existing recordings should still follow (not run).
+
 ## 2026-12 Stages, areas and the checkpoint (for debug mode's stage loading)
 
 Found on Claude's side (BOOT.BIN disassembly, RAM dumps of the user's save and
@@ -1457,6 +1482,18 @@ Game state matched the recording in every replay. "Off" = an extra frame's place
   v6607 the homes are 370 and 257.5, the fish stay within x 208-1190, no fish in the arena pictures looked at; state matched to v7190.
   This changes the game's own state, unlike the 60 fps corrections.
 
+### 2026-12-23 Health bars at 30 fps in 60 fps mode (Linux replays)
+
+- Player: the shown health (status object at *0x08AF2950, +0x138 and +0x13C for the second player) goes towards the real one
+  (0x08BF9A28) by 2 a frame, in 0x5AABC, only when g_frame_substep is not 0 (tick 2). Boss: gauge object 0x08BF9A74 (+0 state,
+  +8 shown, +12 slide-in offset); 0x5BDA4 lowers +8 by 1 a frame, also in tick 2 only; drawn by 0x5BE1C.
+- So the extra frame already had the next real frame's bar and that frame repeated it. Fill height: shown * 128 / 92 pixels.
+- HEALTH_BARS (every stage): the player's value is put at the unit in between for the extra draw. The boss moves one unit, so its
+  fill sprite (x 462, y 139 - h, texture 248, 128 - h) gets the half unit's height in the extra list. Whole pixels only: where half
+  a unit is less than a pixel, one picture repeats.
+- The general 2D smoothing also carried a bar 1-2 px past its end for one picture; a fill that has stopped is now left alone.
+- Measured: recb v4070-4082, recw v2709-2721 (boss), recw v2773-2795, rec-bridge v2832-2850 (player hit, refill), stage start.
+
 ## 2026-12-22 Text language (European BOOT.BIN, read from the code; not run yet)
 - game_init (0x29350) reads the PSP system language once (sceUtilityGetSystemParamInt 8): 2 fr, 3 sp, 4 ge, 5 it kept, all
   else 1 English, into g_language (0x2EE464) and g_language2 (0x2EE468, the save dialogs). About 50 places read it, and
@@ -1506,6 +1543,77 @@ player variables -0x7DC0 (matched instruction by instruction, not run). Korea ru
   first note; the recordings are the same (first note to a late phrase: 55.86 and 55.87 s). The port is 11 vblanks early at
   the second shot, 154 (2.6 s) at the last one, the Item Crash. The biggest single load is 45 (script frame 2560). With the
   measured loads put back the last shot shows 56.64 s after the first note; the video: 56.62 s. The table is in rondo_fixes.cpp.
-  Other scenes were not measured; they very likely have the same fault.
+  The other scenes: "every cutscene against its music" below.
 - To reach a stage headless: `--exec disc0:/PSP_GAME/USRDIR/res/pce/PCE.ELF`, enter a name, start, then ALJIBAXC_POKE
   `V:08CF7281=STAGE,V:08CF7237=1` in the prologue ($37 = 1 leaves a mode).
+
+## 2026-12-23 Rondo of Blood: playing any cutscene (recomp/host/rondo_scenes.cpp)
+Mode $30 = 9 plays one of seven scenes, number in 0x089D5F3C, handler 0x08827B24. 0x0882609C(N) sets the number and loads the
+scene's data: writing the mode and number alone gives scrambled pictures. In play ($30 = 5, $31 = 1) the game goes there itself:
+- $9A bit 1: the rescue that belongs to stage $81: 4 Maria (0), 7 Terah, the nun (1; file SISTR), 9 Iris (2; file TERAH), any other Annette (3).
+- $9A bit 2: the ending, credits included, by character $9F: 0 Richter (5), 1 Maria (6).
+- $37 = 1 with $81 = 0x8A: Dracula and Annette (4). $37 = 1 in a scene or the prologue leaves it; a stage follows.
+The Terah, Iris and Annette scenes differ by character $9F (own data in 0x0882609C, own script): 10 scenes in all, and with the
+opening and the prologue 12. These are all the callers of the scene code; $9F is read in those three handlers only.
+Debug mode: F5 pause, "Cutscenes"; or ALJIBAXC_RONDO_SCENE=0..9 (numbers below). It changes the stage reached and the character.
+Not in the list: the opening (plays at start) and the prologue (new game; already matched to the PC Engine).
+Script frame ($7A/$7B) at each cut, for measuring against the PC Engine (the first shot is not listed; EU, headless):
+- Richter: 0 Maria rescued: 1056 1584 2176 2400 3696 3784 3912 4224 4624 4832. 1 Terah: 512 896 1952 2784. 2 Iris: 256 1056 1216 1280 1440 2048.
+  3 Annette: 368 1056 2112 2480 2864 3344 4032. 4 ending: 384 1056 1424 2304 3072 4560 5232 6064 6256 6656 7600.
+- Maria: 5 Terah: 576 944 1904 2776. 6 Iris: 256 1120 1328 1424 1600 2176. 7 Annette: 256 816 1264 1440 1704 2192 2576 2896 3504.
+  8 ending: 320 960 1280 2240 2720 4928 5376 6560 7040 7552 8128 8528.
+- 9 Dracula and Annette, the same for both: 960 5632 6080 6592 7232.
+Richter's rescues play tracks of their own ("MARIA_RES...", "SISTR_RES...", "TERAH_RES...", "..NET_RESQ"); 9 CD_019, 4 CD_020, 8 CD_021.
+
+
+## 2026-12-23 Rondo of Blood: every cutscene against its music (tables in recomp/host/rondo_fixes.cpp)
+Each scene plays one CD track from script frame 0; the last frame listed above is its end, not a load. Iris's cuts do not "clear the
+screen", so the trigger is the script frame itself. Without the loads the port is early by the last shot (vblanks; from the cuts alone):
+Richter: Maria 47, Terah 19, Iris 22, Annette 30, ending 66. Maria: Terah 17, Iris 32, Annette 38, ending 93. Dracula and Annette 23.
+- **Cuts**: youtube 1vs8aP5lV18 (PC Engine longplay, English fan dub), 30 fps, so +-2 vblanks; black starts exactly on the script frame.
+  load = time between two black starts - script frames between them, summed from the scene's start so that rounding does not add up.
+  The dub does not move the cuts: prologue and first cuts agree with Japanese videos.
+- **Music start**: the dub does move the music (14 to 38 vblanks later), so it was taken from Japanese videos: 6-iFAltQbMQ (7 scenes),
+  ettNWbL_Sxo (Richter: Terah, Iris), 7g0mZbY_HsM (three as a check: within 2 vblanks). Loudness curves matched, correlation 0.95-0.99.
+  The port's first shot was early against the music by: Maria 15, Iris 3, Annette 2, Dracula and Annette 5, endings 3 and 2.
+  In Terah's scenes it was 14 late, for both characters: the PC Engine track has a longer lead-in. Those loads count against it.
+  Maria's Annette rescue: no Japanese footage measured; Richter's value is used (the other two pairs agree with each other).
+- **Checked** (EU, headless, Linux): all cuts of the ten scenes trigger once, none at a scene's end; music start within 2.5 vblanks of the
+  PC Engine (Terah: the 14 above, made up by her last shot); in Iris's scene no picture of the next shot shows before the black
+  (every frame looked at, two cuts); the prologue's cuts at the same vblanks as before; off switch.
+- Measuring sound in a page: a hidden page can drop audio blocks; accept a take only if the audio and video clocks advance equally.
+
+## 2026-12-23 BOSS RUSH for two: how the ad hoc mode works (European BOOT.BIN)
+
+Offsets in BOOT.BIN (+0x08804000). Used by recomp/host/local_coop.cpp.
+- Globals: 0x2EE474 two-player session, 0x2EE470 session kind (1 rush), 0x2EE494 run timer, 0x486EE0 is host, 0x2EF624 / 0x2EF628 first
+  (local) and second (partner) player, 0x2EF47C camera target (first player +0x30, set in Player_init 0x82720 only), 0x3F5A28 health[2],
+  0x3F5A2A hearts[2], 0x3F5A2C sub-weapon (one, the local player's), 0x486EFC local and 0x486F48 partner character (0 Richter, 1 Maria).
+- Player +0x466 "is local". With 0, Player_update (0x82994) reads no pad and runs no state machine: messages move the player. Stats are
+  indexed by !local, some code uses index 0 outright. Pick-ups (0x848CC) give hearts and score to a local player only. A local
+  player's update also counts the run timer: two of them would run it at double speed.
+- Every enemy runs on the host and goes for the nearer player (0x695C4).
+- Lobby, TaskNet (update 0xD5DA0; state +0x30, cursor +0x38, confirmed +0x40, partner's cursor +0x74 and confirmation +0x78): 0x14 menu
+  (0 alone, 1 host, 2 join, 3 leave), 0x15 yes/no, 0x16 network dialog, 0x1E/0x28 matching, 0x17 on to the course (0x64), 0x6E-0x74 characters.
+- Messages: net_recv_word (0xD5610) looks through the last packet at 0x488030, length at 0x2C8320, from +0x1C: {type, payload}. 3 cursor,
+  4 confirmed, 5 ready, 6 ticks at the exit, 9 run timer; 10 and up move the partner and the enemies. The packet pump (0xD4D84, end
+  of each game frame) with a PDP id of 0 (0x487028) only clears the buffers. Blocks go over PTP: 0xD5854 send, 0xD599C receive.
+- TaskGame: +0x118 / +0x11C own and partner's exit counters (leaves at 300, or when both count); either health at 0 ends the rush.
+- Found by running it: (1) stages place the first player only; the second stays at 0, 0 under the floor until told. (2) A weapon keeps "owner
+  is local" from its creation (+0x44, 0xAF1A8) and marks its hits with bit 29 if not; enemies skip those in a two-player session (0x750E4), so
+  +0x466 must be 1 before the weapon exists (set at the end of Player_init 0x82720). (3) An item always hands itself to 0x2EF624 (0x1D2390).
+- Course order: bytes at 0x486F14 (areas 105-129 odd, 255 ends); area + 1 is the boss room. Boss health: byte 0x3F5A3D.
+- Checked, Windows, EU, 60 fps, scripted `--press` / `--press2`: lobby, both ways round; player 2 walks, jumps, ducks, attacks, breaks candles, gets
+  their own hearts, takes damage; whip hits on the werewolf take 8 from either player (none from player 2 before the fix); run timer 60 a second; boss
+  killed, portal, next boss, STAGE CLEAR; player 2's death gives GAME OVER; RETRY, END, then a rush for one is normal. Boss rooms 106, 108, 110
+  and 112 were entered. 30 fps: moves and hits. Without the variable the HOST entry asks about ad hoc mode as before.
+
+## Symphony of the Night: the wait for each frame (2026-12-23)
+
+- `dra.bin` 0x090F5520 loops on `sceKernelDelayThread(1)` (return address 0x090F5540) until the word 0x091CE1E8 is 0; its vblank interrupt handler
+  clears it. `DVDUMD_CTRL` (PS.ELF 0x089123A4) is `for (;;) sceKernelDelayThread(100)` and does nothing else. The main game has neither.
+- PPSSPP makes any delay under 200 us 210 us (sceKernelThread.cpp `__KernelDelayThreadUs`). 210 us naps would still be ~80 a vblank and mostly
+  spun here, so `Kernel::nap` recognises the two loops by their instructions and waits once: until the word is 0, or the next vblank.
+- Both loops are in the USA and Korea files in the same shape (searched in PS.ELF and dra.bin), so no addresses are needed. Only EU was run.
+- Checked, Linux, EU, start to the prologue, NAPS=0 against the fix: 1441 frames in a row, every picture of one is in the other, identical, in order; loads end
+  1-10 frames apart, because in `--fast` the old naps also moved game time (20,000 dispatches = 450 us). NAPS=0 twice: identical.

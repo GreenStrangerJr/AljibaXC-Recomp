@@ -51,6 +51,7 @@ struct Thread {
     bool wait_cb{};                 // callbacks may run during this wait
     std::uint64_t wake_at{};        // deadline (0 = none)
     std::uint32_t timeout_ptr{};    // guest u32* timeout, written on wake
+    std::uint32_t poll_addr{};      // a nap in a loop until this word is 0 (Kernel::nap): woken once it is
     SceUID wait_obj{-1};
     std::uint32_t wait_bits{}, wait_mode{}, wait_out{};
     int wait_count{};
@@ -95,6 +96,10 @@ public:
 
     // Block the calling thread. The HLE call returns `result` when woken.
     void block(AllegrexContext &c, WaitType w, bool allow_cb, std::uint64_t delay_us = 0, std::uint32_t timeout_ptr = 0);
+    // sceKernelDelayThread(CB). With set_merge_naps, a short nap repeated in a loop that only waits
+    // for a word to become 0, or for nothing, is one wait until that happens or the next vblank.
+    void nap(AllegrexContext &c, bool allow_cb, std::uint32_t us);
+    void set_merge_naps(bool on) { merge_naps_ = on; }
     void wake(Thread &t, std::uint32_t result);
     void yield_if_preempted(AllegrexContext &c);
 
@@ -184,11 +189,13 @@ private:
     static void on_callback_return(Runtime &rt, AllegrexContext &c);
     static void on_starvation(Runtime &rt, AllegrexContext &c);
     bool evf_match(EventFlag &e, Thread &t);
+    bool nap_loop(std::uint32_t ra, std::uint32_t &poll_addr) const;
     SceUID new_uid() { return next_uid_++; }
 
     Runtime *rt_{};
     Clock clock_{Clock::Virtual};
     bool paced_{};                               // see pace_to_real_time
+    bool merge_naps_{};                          // see nap
     std::uint32_t gp_{};
     std::map<SceUID, std::unique_ptr<Thread>> threads_;
     std::map<SceUID, Sema> semas_;

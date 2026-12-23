@@ -22,6 +22,9 @@
   generated game code in deps\ are reused, so nothing is generated again.
   The APK packs the compiled game code, no game data.
 
+  -Test builds the checkout as it is (uncommitted changes too) and signs it with the
+  release key, so that it installs over a release and keeps its data. Never publish it.
+
   -Release builds the APK to publish (dist\release\AljibaXC-<version>-android-arm64.apk):
   the version from VERSION, a clean checkout, the release key (make it once with
   recomp\release\new_release_key.ps1; the password is asked for, or taken from
@@ -41,6 +44,7 @@ param(
     [switch]$NoAot,                                  # build without the generated code (quick test of the app itself)
     [switch]$AotProduction,                          # generated code without the write-watch / chain diagnostics (every unit rebuilds; ALJIBAXC_TRACE_WRITE_* then do nothing)
     [switch]$Release,                                # the APK to publish, signed with the release key
+    [switch]$Test,                                   # a test of the checkout as it is, never to publish: signed with the release key too, so that it installs over a release (dist\AljibaXC-test-android-arm64.apk)
     [ValidateSet("Off", "Generate", "Use")]
     [string]$Pgo = "Off",                            # profile-guided optimisation: Generate = instrumented build (records aljibaxc-pgo-*.profraw), Use = built with $PgoData
     [string]$PgoData = "",                           # the merged profile (default: ..\builds\pgo\aljibaxc.profdata beside the project folder)
@@ -58,12 +62,13 @@ if (-not $PgoData) { $PgoData = Join-Path (Split-Path -Parent "$Root") "builds\p
 if ($Pgo -eq "Use" -and -not (Test-Path $PgoData)) { throw "-Pgo Use: no profile at $PgoData (record one with -Pgo Generate, then tools\android_capture.ps1 -Test pgo -Phase fetch)" }
 if ($Pgo -eq "Use") { $PgoData = (Resolve-Path $PgoData).Path }
 . (Join-Path $Root "recomp\release\release_common.ps1")   # also the test copy (Copy-AljibaXCTestBuild)
-if ($Release) {
-    if ($NoAot) { throw "-Release needs the game code: leave out -NoAot" }
+if ($Test -and $Release) { throw "-Test or -Release, not both" }
+if ($Release -or $Test) {
+    if ($NoAot) { throw "-Release and -Test need the game code: leave out -NoAot" }
     if ($Pgo -eq "Generate") { throw "-Release cannot be the instrumented build: leave out -Pgo Generate" }
     $relVersion = Get-AljibaXCVersion "$Root"
-    Assert-CleanCheckout "$Root"
-    if (-not (Test-Path (Join-Path $Root "docs\releases\v$relVersion.md"))) { throw "no release notes: docs\releases\v$relVersion.md" }
+    if ($Release) { Assert-CleanCheckout "$Root" }
+    if ($Release -and -not (Test-Path (Join-Path $Root "docs\releases\v$relVersion.md"))) { throw "no release notes: docs\releases\v$relVersion.md" }
     if (-not $Keystore) { $Keystore = $env:ALJIBAXC_RELEASE_KEYSTORE }
     if (-not $Keystore) { $Keystore = Join-Path $env:USERPROFILE ".aljibaxc-release\aljibaxc-release.keystore" }
     if (-not (Test-Path $Keystore)) { throw "release key not found: $Keystore (make it once: recomp\release\new_release_key.ps1)" }
@@ -378,7 +383,8 @@ $versionCode = (cmd /c "git -C `"$Root`" rev-list --count HEAD 2>nul")
 if (-not $versionCode) { $versionCode = 1 }
 $versionName = (cmd /c "git -C `"$Root`" describe --tags --always --dirty 2>nul")
 if (-not $versionName) { $versionName = "0.1" }
-if ($Release) { $versionName = $relVersion; $versionCode = Get-AljibaXCVersionCode $relVersion }
+if ($Release -or $Test) { $versionName = $relVersion; $versionCode = Get-AljibaXCVersionCode $relVersion }
+if ($Test) { $versionName = "$relVersion-test" }
 $unsigned = Join-Path $work "unsigned.apk"
 # The US app has its own app ID, so both can be installed (each with its own saves).
 $rename = if ($Us) { @("--rename-manifest-package", "io.github.greenstrangerjr.aljibaxc.us") } else { @() }
@@ -428,10 +434,11 @@ if (-not (Test-Path $devKeystore)) {
 $distDir = Join-Path $Root "dist"
 New-Item -ItemType Directory -Force $distDir | Out-Null
 $apk = Join-Path $distDir $(if ($Region -eq "All") { "AljibaXC-android-arm64.apk" } else { "AljibaXC-$Region-android-arm64.apk" })
-if ($Release) {
-    $distDir = Join-Path $Root "dist\release"
+if ($Release -or $Test) {
+    if ($Release) { $distDir = Join-Path $Root "dist\release" }
     New-Item -ItemType Directory -Force $distDir | Out-Null
-    $apk = Join-Path $distDir $(if ($Region -eq "All") { "AljibaXC-$relVersion-android-arm64.apk" } else { "AljibaXC-$relVersion-$Region-android-arm64.apk" })
+    if ($Test) { $apk = Join-Path $distDir $(if ($Region -eq "All") { "AljibaXC-test-android-arm64.apk" } else { "AljibaXC-test-$Region-android-arm64.apk" }) }
+    else { $apk = Join-Path $distDir $(if ($Region -eq "All") { "AljibaXC-$relVersion-android-arm64.apk" } else { "AljibaXC-$relVersion-$Region-android-arm64.apk" }) }
     $env:ALJIBAXC_KS_PASS = $keyPass                                  # passed by name, not on the command line
     # A key made before the project's rename is stored as dxc-release: the same key, which
     # published APKs need. keytool lists one "<name>, <date>, PrivateKeyEntry" line each.

@@ -20,7 +20,9 @@
 #include "input_replay.hpp"
 #include "debug_warp.hpp"
 #include "game_fixes.hpp"
+#include "local_coop.hpp"
 #include "rondo_fixes.hpp"
+#include "rondo_scenes.hpp"
 #include "debug_flags.hpp"
 #include <cstdlib>
 #include <array>
@@ -687,11 +689,11 @@ static int run_host(int argc, char **argv) {
         else if (a == "--replay-until") replay_until = next();     // ... or hand the controls over there (pad read, mN, end)
         else if (a == "--test-window") test_window = true;         // tests: small, unfocused, minimized window
         else if (a == "--fast") fast = true;                       // tests: game time, not wall-clock time (as fast as it runs)
-        else if (a == "--press") {
+        else if (a == "--press" || a == "--press2") {              // --press2: player 2 (local_coop.cpp)
             std::string p = next(); auto colon = p.find(':'), dash = p.find('-');
             unsigned from = unsigned(std::strtoul(p.c_str(), nullptr, 0));
             unsigned to = dash != std::string::npos && dash < colon ? unsigned(std::strtoul(p.c_str() + dash + 1, nullptr, 0)) : from;
-            cfg.presses.push_back({from, to, parse_buttons(p.substr(colon + 1))});
+            (a == "--press2" ? cfg.presses2 : cfg.presses).push_back({from, to, parse_buttons(p.substr(colon + 1))});
         }
     }
 
@@ -1448,7 +1450,9 @@ static int run_host(int argc, char **argv) {
         // and the saved event flags watched for the F4 window's Flags tab (debug_flags.cpp).
         if (is_boot) debug_warp_install(rt);
         if (is_boot) game_fixes_install(rt);
+        if (is_boot) local_coop_install(rt);                            // ALJIBAXC_LOCAL2P=1: BOSS RUSH for two on this machine
         if (!is_boot && ends("/PCE.ELF")) rondo_fixes_install(rt);
+        if (!is_boot && ends("/PCE.ELF")) rondo_scenes_install(rt);         // debug mode: cutscenes on demand, from the F5 pause
         if (is_boot) debug_flags_install(rt);
         if (is_boot) install_release_fixes(rt);                         // Korea on the US code
         // CHEATS, INFINITE HEALTH (main game): the real health is a byte at

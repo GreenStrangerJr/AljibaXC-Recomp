@@ -67,10 +67,15 @@ public:
     void device_event(const void *event);
     std::uint32_t buttons(std::uint32_t frame) override;
     void sticks(std::uint8_t &lx, std::uint8_t &ly) override;
+    // Two players (local_coop.cpp): player 2 has the second gamepad and, when player 1 has one, the keyboard.
+    std::uint32_t buttons2() override;
+    void sticks2(std::uint8_t &lx, std::uint8_t &ly) override;
 private:
     bool owns_window_ = true;
     void pump();
-    void *window_{}, *renderer_{}, *texture_{}, *pad_{};
+    void gamepad_plugged(std::uint32_t id);
+    void gamepad_unplugged(std::uint32_t id);
+    void *window_{}, *renderer_{}, *texture_{}, *pad_{}, *pad2_{};
     bool quit_{}, dump_req_{}, report_req_{}, menu_req_{}, menu_available_{}, debug_toggle_{}, debug_pause_{};
     std::uint32_t suppressed_{};
     std::vector<std::pair<int, int>> clicks_;

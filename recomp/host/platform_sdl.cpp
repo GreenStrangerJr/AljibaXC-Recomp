@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // SDL3 platform layer: window, frame presentation, keyboard and gamepad input.
 #include "platform_sdl.hpp"
+#include "local_coop.hpp"
 #include <cstdlib>
 #include <string>
 #include <random>
@@ -241,6 +242,7 @@ void SdlPlatform::set_title(const char *t) { if (window_) SDL_SetWindowTitle(WIN
 
 void SdlPlatform::shutdown() {
     if (pad_) SDL_CloseGamepad(PAD);
+    if (pad2_) SDL_CloseGamepad(static_cast<SDL_Gamepad *>(pad2_));
     if (texture_) SDL_DestroyTexture(TEX);
     if (renderer_) SDL_DestroyRenderer(REN);
     if (window_ && owns_window_) SDL_DestroyWindow(WIN);
@@ -376,10 +378,10 @@ void SdlPlatform::pump() {
             }
             break;
         case SDL_EVENT_GAMEPAD_ADDED:
-            if (!pad_) pad_ = SDL_OpenGamepad(e.gdevice.which);
+            gamepad_plugged(e.gdevice.which);
             break;
         case SDL_EVENT_GAMEPAD_REMOVED:
-            if (pad_ && SDL_GetGamepadID(PAD) == e.gdevice.which) { SDL_CloseGamepad(PAD); pad_ = nullptr; }
+            gamepad_unplugged(e.gdevice.which);
             break;
         default: break;
         }
@@ -389,18 +391,32 @@ void SdlPlatform::pump() {
 
 void SdlPlatform::device_event(const void *event) {
     const SDL_Event &e = *static_cast<const SDL_Event *>(event);
-    if (e.type == SDL_EVENT_GAMEPAD_ADDED && !pad_) pad_ = SDL_OpenGamepad(e.gdevice.which);
-    if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad_ && SDL_GetGamepadID(PAD) == e.gdevice.which) { SDL_CloseGamepad(PAD); pad_ = nullptr; }
+    if (e.type == SDL_EVENT_GAMEPAD_ADDED) gamepad_plugged(e.gdevice.which);
+    if (e.type == SDL_EVENT_GAMEPAD_REMOVED) gamepad_unplugged(e.gdevice.which);
 }
 
-std::uint32_t SdlPlatform::buttons(std::uint32_t) {
-    enum : std::uint32_t { SELECT = 0x1, START = 0x8, UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80,
-                           L = 0x100, R = 0x200, TRIANGLE = 0x1000, CIRCLE = 0x2000, CROSS = 0x4000, SQUARE = 0x8000 };
+// The first gamepad is player 1's; a second one is opened only for two players (local_coop.cpp).
+void SdlPlatform::gamepad_plugged(std::uint32_t id) {
+    if (!pad_) { pad_ = SDL_OpenGamepad(id); return; }
+    if (!local_coop_enabled() || pad2_ || SDL_GetGamepadID(PAD) == id) return;
+    pad2_ = SDL_OpenGamepad(id);
+    if (pad2_) std::fprintf(stderr, "[sdl] player 2's gamepad: %s\n", SDL_GetGamepadName(static_cast<SDL_Gamepad *>(pad2_)));
+}
+
+void SdlPlatform::gamepad_unplugged(std::uint32_t id) {
+    for (void **p : {&pad_, &pad2_})
+        if (*p && SDL_GetGamepadID(static_cast<SDL_Gamepad *>(*p)) == id) { SDL_CloseGamepad(static_cast<SDL_Gamepad *>(*p)); *p = nullptr; }
+}
+
+namespace {
+enum : std::uint32_t { SELECT = 0x1, START = 0x8, UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80,
+               L = 0x100, R = 0x200, TRIANGLE = 0x1000, CIRCLE = 0x2000, CROSS = 0x4000, SQUARE = 0x8000 };
+// Keyboard: WASD the d-pad, I/J/K/L the face buttons (as they sit on the
+// pad), U/O the shoulders, Enter/Space Start/Select; the arrow keys are the
+// analog stick (keyboard_stick()).
+std::uint32_t keyboard_buttons() {
     const bool *k = SDL_GetKeyboardState(nullptr);
     std::uint32_t b = 0;
-    // Keyboard: WASD the d-pad, I/J/K/L the face buttons (as they sit on the
-    // pad), U/O the shoulders, Enter/Space Start/Select; the arrow keys are the
-    // analog stick (sticks()).
     if (k[SDL_SCANCODE_W]) b |= UP;
     if (k[SDL_SCANCODE_S]) b |= DOWN;
     if (k[SDL_SCANCODE_A]) b |= LEFT;
@@ -413,14 +429,37 @@ std::uint32_t SdlPlatform::buttons(std::uint32_t) {
     if (k[SDL_SCANCODE_O]) b |= R;
     if (k[SDL_SCANCODE_RETURN]) b |= START;
     if (k[SDL_SCANCODE_SPACE]) b |= SELECT;
-    if (pad_) {
-        struct { SDL_GamepadButton g; std::uint32_t p; } map[] = {
-            {SDL_GAMEPAD_BUTTON_SOUTH, CROSS}, {SDL_GAMEPAD_BUTTON_EAST, CIRCLE}, {SDL_GAMEPAD_BUTTON_WEST, SQUARE},
-            {SDL_GAMEPAD_BUTTON_NORTH, TRIANGLE}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, L}, {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, R},
-            {SDL_GAMEPAD_BUTTON_START, START}, {SDL_GAMEPAD_BUTTON_BACK, SELECT}, {SDL_GAMEPAD_BUTTON_DPAD_UP, UP},
-            {SDL_GAMEPAD_BUTTON_DPAD_DOWN, DOWN}, {SDL_GAMEPAD_BUTTON_DPAD_LEFT, LEFT}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, RIGHT}};
-        for (auto &m : map) if (SDL_GetGamepadButton(PAD, m.g)) b |= m.p;
-    }
+    return b;
+}
+std::uint32_t gamepad_buttons(SDL_Gamepad *pad) {
+    std::uint32_t b = 0;
+    struct { SDL_GamepadButton g; std::uint32_t p; } map[] = {
+        {SDL_GAMEPAD_BUTTON_SOUTH, CROSS}, {SDL_GAMEPAD_BUTTON_EAST, CIRCLE}, {SDL_GAMEPAD_BUTTON_WEST, SQUARE},
+        {SDL_GAMEPAD_BUTTON_NORTH, TRIANGLE}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, L}, {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, R},
+        {SDL_GAMEPAD_BUTTON_START, START}, {SDL_GAMEPAD_BUTTON_BACK, SELECT}, {SDL_GAMEPAD_BUTTON_DPAD_UP, UP},
+        {SDL_GAMEPAD_BUTTON_DPAD_DOWN, DOWN}, {SDL_GAMEPAD_BUTTON_DPAD_LEFT, LEFT}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, RIGHT}};
+    for (auto &m : map) if (SDL_GetGamepadButton(pad, m.g)) b |= m.p;
+    return b;
+}
+void gamepad_stick(SDL_Gamepad *pad, std::uint8_t &lx, std::uint8_t &ly) {
+    auto conv = [](std::int16_t v) { return std::uint8_t(std::clamp((int(v) + 32768) >> 8, 0, 255)); };
+    lx = conv(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX));
+    ly = conv(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY));
+}
+// The arrow keys push the stick all the way (they win over the gamepad's stick).
+void keyboard_stick(std::uint8_t &lx, std::uint8_t &ly) {
+    const bool *k = SDL_GetKeyboardState(nullptr);
+    const int kx = int(k[SDL_SCANCODE_RIGHT]) - int(k[SDL_SCANCODE_LEFT]);
+    const int ky = int(k[SDL_SCANCODE_DOWN]) - int(k[SDL_SCANCODE_UP]);
+    if (kx) lx = kx > 0 ? 255 : 0;
+    if (ky) ly = ky > 0 ? 255 : 0;
+}
+}  // namespace
+
+// With two players in a stage the keyboard is player 2's, unless player 1 has no gamepad.
+std::uint32_t SdlPlatform::buttons(std::uint32_t) {
+    std::uint32_t b = pad_ && local_coop_in_stage() ? 0u : keyboard_buttons();
+    if (pad_) b |= gamepad_buttons(PAD);
 #ifdef __ANDROID__
     b |= core::android::touch_buttons();               // the on-screen touch controls (TouchControls.kt)
 #endif
@@ -430,17 +469,20 @@ std::uint32_t SdlPlatform::buttons(std::uint32_t) {
 
 void SdlPlatform::sticks(std::uint8_t &lx, std::uint8_t &ly) {
     lx = ly = 128;
-    if (pad_) {
-        auto conv = [](std::int16_t v) { return std::uint8_t(std::clamp((int(v) + 32768) >> 8, 0, 255)); };
-        lx = conv(SDL_GetGamepadAxis(PAD, SDL_GAMEPAD_AXIS_LEFTX));
-        ly = conv(SDL_GetGamepadAxis(PAD, SDL_GAMEPAD_AXIS_LEFTY));
-    }
-    // The arrow keys push the stick all the way (they win over the gamepad's stick).
-    const bool *k = SDL_GetKeyboardState(nullptr);
-    const int kx = int(k[SDL_SCANCODE_RIGHT]) - int(k[SDL_SCANCODE_LEFT]);
-    const int ky = int(k[SDL_SCANCODE_DOWN]) - int(k[SDL_SCANCODE_UP]);
-    if (kx) lx = kx > 0 ? 255 : 0;
-    if (ky) ly = ky > 0 ? 255 : 0;
+    if (pad_) gamepad_stick(PAD, lx, ly);
+    if (!(pad_ && local_coop_in_stage())) keyboard_stick(lx, ly);
+}
+
+std::uint32_t SdlPlatform::buttons2() {
+    std::uint32_t b = pad_ ? keyboard_buttons() : 0u;
+    if (pad2_) b |= gamepad_buttons(static_cast<SDL_Gamepad *>(pad2_));
+    return b;
+}
+
+void SdlPlatform::sticks2(std::uint8_t &lx, std::uint8_t &ly) {
+    lx = ly = 128;
+    if (pad2_) gamepad_stick(static_cast<SDL_Gamepad *>(pad2_), lx, ly);
+    if (pad_) keyboard_stick(lx, ly);
 }
 
 }  // namespace aljibaxc

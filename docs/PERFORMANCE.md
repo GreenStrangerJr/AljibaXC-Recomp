@@ -301,3 +301,55 @@ roughly double GE list time (11-12 ms per present against 5-6 in `clean`) and th
   A constant independent of load, and above the 16.7 ms interval at steady 60 presents/s, so it is latency including waits, not
   busy time. It cannot show whether the GPU would limit 60 new frames/s once the CPU is faster. Open question; `perf-res1`
   (gpu_ms at 480x272) would show whether it is resolution-bound work.
+
+## Android, 2020 high-end chip handheld (Snapdragon 865, Adreno 650), 1.01 against 1.03 (2026-12-23, measured)
+
+EU, 960x544, 60 fps mode, release APKs, same performance and fan settings, one played run each (not a replay). `[perf]` and `[gpu] status`
+lines, ~2 s windows. Work = game + GE lists + present, ms per vblank (16.7 available), median (highest window).
+
+| Stretch | 1.01 work | 1.03 work | 1.01 fewest flips of 120 | 1.03 fewest flips of 120 |
+|---|---|---|---|---|
+| Stage 0, from frame 1200 (prologue on) | 13.8 (15.3) | 8.9 (11.4) | 61 | 119 |
+| Stage 1 area 1 | 14.0 (14.4) | 10.1 (10.9) | 93 | 119 |
+| Stage 1 area 3 | 14.2 (14.4) | 10.1 (10.9) | 104 | 119 |
+
+About 28-35% less work, idle never under 5.0 ms in 1.03. Averages: single late pictures would not show. The performance hint is
+"not available" on this device. Not measured: later stages, bosses, higher GRAPHICS settings, heat over a long session.
+
+## Android, slow phone, 1.03 code (test-signed build, 2026-12-23, measured)
+
+EU, 480x272, 60 fps mode, one played Stage 0 run, no traces. 21 heavy ~2 s windows (>= 60k draws/s): 31.5-58.0 new frames/s, median 44.0;
+GE lists 2.68 us/draw median; work ~14 ms per vblank, idle 1-2.5 ms. The 2026-12-21 build's last log (another route, 6 windows): median 39.5.
+Not comparable enough to call a gain: earlier runs of that code gave 41-43. About 38.7 ms of work per game frame (14.2 ms x 60 / 22 game frames/s)
+against 33.3. The phone stayed cool (battery 27.6 C after the run).
+
+## Symphony of the Night: the wait for each frame (2026-12-23, Linux PC and a fast Android handheld, measured)
+
+Its main loop waited for each vblank with `sceKernelDelayThread(1)` over and over, and a second thread napped 100 us for ever. The host took
+both literally: ~16,000 waits a vblank (the main game in Stage 0: ~6), and on the real-time clock waits under 250 us are spun, not slept.
+Fix: `Kernel::nap` (kernel.cpp), on for Symphony only; `ALJIBAXC_NAPS=0` is the old behaviour. Cause: RESEARCH, same title.
+
+| Real time, EU, Vulkan on llvmpipe, 960x544, title to name entry | NAPS=0 | fix |
+|---|---|---|
+| Waits per vblank | ~16,000 | 4.9 |
+| Main thread, share of a core over 20 s | 33 % | 9 % |
+| `[perf]` game, ms per frame | 2.9 | 0.3 |
+
+One run each, two runs side by side on a busy PC: the size of the difference is far above the noise, the exact figures are not. ~12 ms of
+each frame here is the software GPU, which the thread sleeps through; before the fix it was busy for nearly all the rest. Not run on Windows.
+
+| Android handheld (Adreno 830), EU, prologue, Richter standing by the stairs, 2 x 60 s each | 1.03 | fix |
+|---|---|---|
+| CPU of the whole app, cores | 0.99 / 0.99 | 0.12 / 0.12 |
+| Main thread, share of a core | 98.6 / 98.5 % | 11.2 / 11.2 % |
+| `[perf]` game, ms per frame | 3.5 | 0.6-0.7 |
+| `[perf]` fps; GE lists; present, ms | 59.9; 0.37; 0.5 | 59.9; 0.39; 0.5 |
+| GPU busy | 9 % | 10 % |
+
+Same settings.ini, same scene, ~23,000 draws a second in both. The fixed build also held other uncommitted work of that day. Charging over
+USB, so no power figure; not measured: heat over a long session, a slow phone.
+
+Still open, the GPU side: Symphony always draws at the window's size (a decision, yakumo_video.cpp `apply_settings`), so on a 2340x1080 screen
+stretched each target is 2400x1360 (6.3x the main game's default 960x544), with 3 passes and 5 full-surface copies a frame (counted, `[perf]`).
+Passes and copies always cover the whole target, though play is drawn in a 256x240 corner. It does not limit the fast handheld above (GPU 10 % busy); a slow phone is unmeasured: a mid-range phone
+had ~9 ms idle a frame (2026-12-07), so measure on a device before touching it.

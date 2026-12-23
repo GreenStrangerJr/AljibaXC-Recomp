@@ -23,8 +23,7 @@ Rondo of Blood:
 - Music now fades out smoothly instead of cutting out and coming back at full volume.
 - Changing rooms now shows a short black screen, as on the PC Engine, instead of the old
   room in the wrong colours.
-- The prologue no longer runs ahead of its music. Other cutscenes now wait for their
-  music to start.
+- The prologue and the other cutscenes no longer run ahead of their music.
 
 **FIXED (Recomp):**
 
@@ -36,6 +35,8 @@ Rondo of Blood:
   lunge now move smoothly.
 - 60 fps: characters no longer twitch when the game pauses, or when you pick up a boss
   orb or a collectible.
+- 60 fps: the health bars, yours and the boss's, now drain and refill smoothly.
+- Android: the status bar no longer stays on screen after switching games.
 
 ## [1.02] - 2026-12-22 (pre-release)
 
