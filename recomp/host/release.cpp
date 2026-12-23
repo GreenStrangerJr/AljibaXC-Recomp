@@ -82,6 +82,9 @@ constexpr Range kUsaBoot[] = {
 // function was matched by what it does (docs/REGION_SUPPORT.md) and has the same
 // arguments, and the data it uses sits in the same layout, 0x62C0 lower.
 constexpr Range kUsaPs[] = {
+    {0x08901F68u, 0x08901F88u, 0},           // sceGuSpriteMode, the start of sceGuDrawSprite: the same place
+    {0x08914440u, 0x08914444u, -0x998},      // the movie player's return addresses from those two
+    {0x08914464u, 0x08914468u, -0x974},
     {0x08919E6Cu, 0x08919F28u, -0x183C},     // LoadWallpaper
     {0x0891B2CCu, 0x0891B400u, -0x1D94},     // DrawSolidRect
     {0x0891D68Cu, 0x0891D9F4u, -0x29F8},     // PutDispEnv

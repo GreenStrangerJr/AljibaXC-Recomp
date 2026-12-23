@@ -1487,6 +1487,9 @@ emulator) and can be exported and imported freely:
   ORIGINAL keeps that, 4:3 draws both 362 wide and 3:2 both 418 wide (the
   wallpaper's opening, which the movies fill; 418:272 is about 3:2). PERFECT display size (320x240) is the
   same width everywhere already and is left alone.
+  The movies (the start's logo too) have their own size in the player's draw
+  at 0x089140DC, 418x272 in FULL and 369x240 in PERFECT: 4:3 makes them 362
+  and 320 wide, ORIGINAL and 3:2 leave them.
 
 - `infinite_health=0/1`: CHEATS (RECOMP SETTINGS' first entry), the
   first cheat: a cheat for testing stages and bosses. In the main game
@@ -1711,3 +1714,16 @@ pad's state brought up to date when the game reads the controller
 (`SDL_PumpEvents`, at most once a millisecond; the events stay queued for the
 vblank's pump). Changes apply at the next frame; settings.ini `latency=0/1`.
 `ALJIBAXC_FRAMES_IN_FLIGHT` still overrides the frame count.
+
+### Presents and display waits (GitHub issue 4)
+`ALJIBAXC_PRESENT_MODE=mailbox|fifo|immediate` picks the Vulkan present mode for a test (default: FIFO on
+Windows and Linux, mailbox on Android; FIFO when the one asked for is not offered). The log's `[present]`
+lines give the mode at the start and, on Windows and Linux, the window's focus changes and each second in
+which one wait took 25 ms or more or the swapchain was rebuilt. "image" and "present" are waits for the
+display, "submit" and "GPU" for the graphics card. `ALJIBAXC_TRACE_PRESENT=1` prints every second, on Android too.
+
+On Windows and Linux a picture is skipped when the display has no free image within 3 ms, so a display slower than
+the game (50 Hz, a frame limiter) shows fewer pictures and does not slow the game down. "pictures skipped" in the
+`[present]` lines counts them (the first 30 seconds with any are logged). `ALJIBAXC_PRESENT_WAIT=1` waits without a
+limit, as up to 1.03 and as Android does by default (`=0` skips there too). Screenshots and the settings overlay's
+own pictures always wait.

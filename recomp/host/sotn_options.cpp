@@ -39,8 +39,18 @@ constexpr int kMenuWidth = 362, kGameWidth = 418;   // FULL: the game's own
 // fixed 418x272 (FULL) at x 31, DrawSolidRect(x, y, w - 1, h - 1, colour).
 // With a narrower picture that black would stay beside it.
 constexpr PsAddr kDrawSolidRect = 0x0891B2CC;
+// The movies (and the logos at the start, movies too): the player's draw at
+// 0x089140DC has its own sizes, FULL 418x272 and PERFECT 369x240, set with sceGuSpriteMode(w, h, dest w,
+// dest h) and placed with sceGuDrawSprite(x, y, ...). Its two calls are told apart by
+// their return addresses; the same functions draw the wallpaper and other things.
+constexpr PsAddr kSpriteMode = 0x08901F68, kDrawSprite = 0x08901F84;
+constexpr PsAddr kMovieModeReturn = 0x08914440, kMovieSpriteReturn = 0x08914464;
+constexpr int kMoviePerfectWidth = 369;
+// SOTN SIZE 4:3: the movie's width for the game's own; 0: not one of its two.
+constexpr int movie_width_43(std::uint32_t own) { return own == std::uint32_t(kGameWidth) ? 362 : own == std::uint32_t(kMoviePerfectWidth) ? 320 : 0; }
 
 psprecomp::Runtime::RecompiledFunction g_orig_load_wallpaper = nullptr, g_orig_solid_rect = nullptr;
+psprecomp::Runtime::RecompiledFunction g_orig_sprite_mode = nullptr, g_orig_draw_sprite = nullptr;
 int g_full_menu_width = kMenuWidth, g_full_game_width = kGameWidth;
 
 // The WALLPAPER TYPE in use, 0-5 the game's, 6 black (TYPE 7).
@@ -111,6 +121,21 @@ void hook_draw_solid_rect(psprecomp::Runtime &rt, AllegrexContext &c) {
     g_orig_solid_rect(rt, c);
 }
 
+void hook_sprite_mode(psprecomp::Runtime &rt, AllegrexContext &c) {
+    if (c.gpr[31] == kMovieModeReturn)
+        if (const int w = movie_width_43(c.gpr[6])) c.gpr[6] = std::uint32_t(w);
+    c.pc = kSpriteMode;
+    g_orig_sprite_mode(rt, c);
+}
+
+void hook_draw_sprite(psprecomp::Runtime &rt, AllegrexContext &c) {
+    if (c.gpr[31] == kMovieSpriteReturn)
+        for (int own : {kGameWidth, kMoviePerfectWidth})
+            if (c.gpr[4] == std::uint32_t((480 - own) / 2)) { c.gpr[4] = std::uint32_t((480 - movie_width_43(std::uint32_t(own))) / 2); break; }
+    c.pc = kDrawSprite;
+    g_orig_draw_sprite(rt, c);
+}
+
 }  // namespace
 
 void install_sotn_options(psprecomp::Runtime &rt) {
@@ -132,6 +157,14 @@ void install_sotn_options(psprecomp::Runtime &rt) {
         g_orig_solid_rect = rt.lookup_function(kDrawSolidRect);
         if (g_orig_solid_rect) rt.register_function(kDrawSolidRect, &hook_draw_solid_rect, "sotn_draw_solid_rect");
         else std::fprintf(stderr, "[sotn-options] SOTN SIZE: black beside the picture in play (needs the compiled code)\n");
+    }
+    if (size == 1) {                                               // ORIGINAL and 3:2: the movies' own width
+        g_orig_sprite_mode = rt.lookup_function(kSpriteMode);
+        g_orig_draw_sprite = rt.lookup_function(kDrawSprite);
+        if (g_orig_sprite_mode && g_orig_draw_sprite) {
+            rt.register_function(kSpriteMode, &hook_sprite_mode, "sotn_movie_size");
+            rt.register_function(kDrawSprite, &hook_draw_sprite, "sotn_movie_place");
+        } else std::fprintf(stderr, "[sotn-options] SOTN SIZE: movies keep their own width (needs the compiled code)\n");
     }
     std::fprintf(stderr, "[sotn-options] SOTN SIZE: %s (FULL display size: menus %d, game %d pixels wide)\n",
                  size == 1 ? "4:3" : size == 2 ? "3:2" : "original", g_full_menu_width, g_full_game_width);

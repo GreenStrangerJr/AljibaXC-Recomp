@@ -919,9 +919,29 @@ struct VulkanRenderer::Impl {
 #endif
     }
     void wait_fence(VkFence fence, const char *where) {
+        const perf::Clock::time_point start = perf::Clock::now();
         const VkResult result = vkWaitForFences(device, 1u, &fence, VK_TRUE, UINT64_MAX);
         if (result == VK_ERROR_DEVICE_LOST) device_lost(where);
+        display_waits.gpu.add(perf::Clock::now() - start);
     }
+    // AljibaXC: what held the game's thread around its presents, one second at a time
+    // (report_display_waits): the display (an image, the present), the GPU (submits,
+    // fences) or a rebuilt swapchain.
+    struct DisplayWaits {
+        struct Wait {
+            double total{}, longest{}; // ms
+            void add(perf::Clock::duration time) {
+                const double ms = std::chrono::duration<double, std::milli>(time).count();
+                total += ms;
+                longest = std::max(longest, ms);
+            }
+        };
+        Wait acquire, present, submit, gpu, rebuild;
+        std::uint32_t presents{}, rebuilds{};
+        std::uint32_t skipped{}; // pictures not shown: the display had no image free (kImageWait)
+        perf::Clock::time_point since{};
+    } display_waits;
+    void report_display_waits();
     VkPresentModeKHR present_mode{VK_PRESENT_MODE_FIFO_KHR};
     VkSurfaceFormatKHR surface_format{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
     VkImageUsageFlags swapchain_usage{};
@@ -1941,6 +1961,7 @@ struct VulkanRenderer::Impl {
 
     [[nodiscard]] VkSampler texture_sampler() const { return sharp_textures ? sharp_sampler : sampler; }
     [[nodiscard]] VkSampler framebuffer_sampler() const { return sharp_textures ? clamp_sharp_sampler : clamp_sampler; }
+    VkPresentModeKHR wanted_mode_asked() const; // before looking at what the surface offers
     [[nodiscard]] VkPresentModeKHR wanted_present_mode() const;
     bool create_swapchain(std::string &error);
     void destroy_swapchain_views();
@@ -2247,6 +2268,14 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     // Mailbox shows the newest frame and never blocks; FIFO stays the fallback.
     if (impl.requested_present == settings::PresentMode::Fifo) impl.requested_present = settings::PresentMode::Mailbox;
 #endif
+    // Tests: ALJIBAXC_PRESENT_MODE=mailbox, fifo or immediate, on any platform.
+    if (const char *mode = std::getenv("ALJIBAXC_PRESENT_MODE"); mode != nullptr && *mode != '\0') {
+        const std::string name = mode;
+        if (name == "mailbox") impl.requested_present = settings::PresentMode::Mailbox;
+        else if (name == "fifo") impl.requested_present = settings::PresentMode::Fifo;
+        else if (name == "immediate") impl.requested_present = settings::PresentMode::Immediate;
+        else std::fprintf(stderr, "[present] ALJIBAXC_PRESENT_MODE=%s ignored: mailbox, fifo or immediate\n", mode);
+    }
     impl.aspect = player.aspect;
     impl.sharp_screen = player.sharp_screen;
     impl.sharp_textures = player.sharp_textures;
@@ -2586,6 +2615,10 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     vkGetPhysicalDeviceSurfacePresentModesKHR(
         impl.physical_device, impl.surface, &mode_count, impl.present_modes.data());
     if (!impl.create_swapchain(error)) return false;
+    // stderr: the Windows program's aljibaxc.log has no stdout (log_line).
+    std::fprintf(stderr, "[present] mode %s%s, %u images\n", present_mode_name(impl.present_mode),
+        impl.present_mode == impl.wanted_mode_asked() ? "" : " (the one asked for is not offered)",
+        static_cast<unsigned>(impl.swapchain_images.size()));
     // No target exists yet: they are made at this size when first drawn.
     impl.target_extent = impl.wanted_target_extent();
 
@@ -3121,10 +3154,14 @@ void VulkanRenderer::Impl::request_display_rate() {
 #endif
 }
 
+VkPresentModeKHR VulkanRenderer::Impl::wanted_mode_asked() const {
+    if (requested_present == settings::PresentMode::Mailbox) return VK_PRESENT_MODE_MAILBOX_KHR;
+    if (requested_present == settings::PresentMode::Immediate) return VK_PRESENT_MODE_IMMEDIATE_KHR;
+    return VK_PRESENT_MODE_FIFO_KHR;
+}
+
 VkPresentModeKHR VulkanRenderer::Impl::wanted_present_mode() const {
-    VkPresentModeKHR wanted = VK_PRESENT_MODE_FIFO_KHR;
-    if (requested_present == settings::PresentMode::Mailbox) wanted = VK_PRESENT_MODE_MAILBOX_KHR;
-    if (requested_present == settings::PresentMode::Immediate) wanted = VK_PRESENT_MODE_IMMEDIATE_KHR;
+    const VkPresentModeKHR wanted = wanted_mode_asked();
     // FIFO is the one mode every surface supports.
     return std::find(present_modes.begin(), present_modes.end(), wanted) != present_modes.end()
         ? wanted
@@ -3299,6 +3336,7 @@ void VulkanRenderer::Impl::recreate_swapchain() {
     int height = 0;
     SDL_GetWindowSizeInPixels(window, &width, &height);
     if (width <= 0 || height <= 0) return;
+    const perf::Clock::time_point rebuild_start = perf::Clock::now();
     vkDeviceWaitIdle(device);
     destroy_swapchain_views();
     const std::uint32_t previous_min_images = swapchain_min_images;
@@ -3309,6 +3347,42 @@ void VulkanRenderer::Impl::recreate_swapchain() {
     }
     if (ui_ready && swapchain_min_images != previous_min_images)
         ImGui_ImplVulkan_SetMinImageCount(swapchain_min_images);
+    ++display_waits.rebuilds;
+    display_waits.rebuild.add(perf::Clock::now() - rebuild_start);
+}
+
+// One line for a second in which the game's thread was held up (a wait of 25 ms or
+// more: over a refresh at 60 Hz) or the swapchain was rebuilt; every second with
+// ALJIBAXC_TRACE_PRESENT=1. On Android only with the switch: slow phones wait often.
+void VulkanRenderer::Impl::report_display_waits() {
+    DisplayWaits &w = display_waits;
+    ++w.presents;
+    const perf::Clock::time_point now = perf::Clock::now();
+    if (w.since == perf::Clock::time_point{}) w.since = now;
+    const double ms = std::chrono::duration<double, std::milli>(now - w.since).count();
+    if (ms < 1000.0) return;
+    static const bool trace = [] {
+        const char *e = std::getenv("ALJIBAXC_TRACE_PRESENT");
+        return e != nullptr && *e == '1';
+    }();
+#if defined(__ANDROID__)
+    const bool held = false;
+#else
+    // A display slower than the game skips pictures every second: said for the first 30 such seconds only.
+    static unsigned skip_lines = 0;
+    const bool held = w.rebuilds != 0u || (w.skipped != 0u && skip_lines++ < 30u) ||
+        std::max({w.acquire.longest, w.present.longest, w.submit.longest, w.gpu.longest}) >= 25.0;
+#endif
+    if (trace || held) {
+        std::fprintf(stderr,
+            "[present] %s %ux%u, %u presents in %.0f ms; waited, total/longest ms: image %.0f/%.1f, present %.0f/%.1f, "
+            "submit %.0f/%.1f, GPU %.0f/%.1f; %u pictures skipped; swapchain rebuilt %u times (%.0f ms)\n",
+            present_mode_name(present_mode), swapchain_extent.width, swapchain_extent.height, w.presents, ms,
+            w.acquire.total, w.acquire.longest, w.present.total, w.present.longest, w.submit.total, w.submit.longest,
+            w.gpu.total, w.gpu.longest, w.skipped, w.rebuilds, w.rebuild.total);
+    }
+    w = {};
+    w.since = now;
 }
 
 #if defined(__ANDROID__)
@@ -3634,15 +3708,38 @@ void VulkanRenderer::Impl::submit_and_present(
         && !surface_lost
 #endif
     ) {
+        // AljibaXC: the game's own clock paces it, so a display that takes fewer pictures than
+        // the game makes (50 Hz, a frame limiter) must not hold its thread: that ran the whole
+        // game in slow motion. Without a free image within kImageWait the picture is finished
+        // but not shown, as present_between does. Steam's Game Mode does FIFO itself whatever
+        // present mode is asked for, so mailbox alone does not avoid the wait there.
+        // Still without a limit: an interface shown while the game stands still, and a picture
+        // to be written to a file. ALJIBAXC_PRESENT_WAIT=1 always waits, as up to 1.03 (and by
+        // default on Android, which uses mailbox); =0 never does.
+        constexpr std::uint64_t kImageWait = 3'000'000u; // ns
+        static const bool always_wait = [] {
+            const char *e = std::getenv("ALJIBAXC_PRESENT_WAIT");
+            if (e != nullptr && *e != '\0') return *e == '1';
+#if defined(__ANDROID__)
+            return true;
+#else
+            return false;
+#endif
+        }();
+        const bool may_skip = !always_wait && game_frame && capture_path.empty();
         const perf::Clock::time_point acquire_start = perf::Clock::now();
-        acquired = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &image_index);
+        acquired = vkAcquireNextImageKHR(
+            device, swapchain, may_skip ? kImageWait : UINT64_MAX, acquire, VK_NULL_HANDLE, &image_index);
         perf::add_wait_time(perf::Clock::now() - acquire_start, perf::Stall::Acquire);
+        display_waits.acquire.add(perf::Clock::now() - acquire_start);
         if (acquired == VK_ERROR_OUT_OF_DATE_KHR) swapchain_dirty = true;
         if (acquired == VK_SUBOPTIMAL_KHR) swapchain_check = true;
 #if defined(__ANDROID__)
         if (acquired == VK_ERROR_SURFACE_LOST_KHR) surface_returned = true;
 #endif
-        if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR && acquired != VK_ERROR_OUT_OF_DATE_KHR &&
+        if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY)
+            ++display_waits.skipped;
+        else if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR && acquired != VK_ERROR_OUT_OF_DATE_KHR &&
             acquired != VK_ERROR_SURFACE_LOST_KHR)
             note_present_failure("vkAcquireNextImageKHR", acquired);
     }
@@ -3735,6 +3832,7 @@ void VulkanRenderer::Impl::submit_and_present(
     if (vkQueueSubmit(queue, 1u, &submit, fence) == VK_ERROR_DEVICE_LOST) device_lost("a frame's submit");
     queue_wait = perf::Clock::now() - submit_start;
     perf::add_wait_time(queue_wait, perf::Stall::Submit);
+    display_waits.submit.add(queue_wait);
 
     if (can_present) {
         VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -3748,6 +3846,7 @@ void VulkanRenderer::Impl::submit_and_present(
         const perf::Clock::duration present_wait = perf::Clock::now() - present_start;
         queue_wait += present_wait;
         perf::add_wait_time(present_wait, perf::Stall::Present);
+        display_waits.present.add(present_wait);
         if (presented == VK_ERROR_OUT_OF_DATE_KHR) swapchain_dirty = true;
         if (presented == VK_SUBOPTIMAL_KHR) swapchain_check = true;
 #if defined(__ANDROID__)
@@ -3757,6 +3856,7 @@ void VulkanRenderer::Impl::submit_and_present(
             presented != VK_ERROR_SURFACE_LOST_KHR)
             note_present_failure("vkQueuePresentKHR", presented);
     }
+    report_display_waits();
     if (main_frame) recording = false;
     if (capture) write_capture(fence);
 }
@@ -6025,6 +6125,11 @@ void VulkanRenderer::handle_event(const SDL_Event &event) {
         (event.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED &&
             event.display.displayID == SDL_GetDisplayForWindow(impl_->window)))
         impl_->update_display_info();
+#if !defined(__ANDROID__)
+    // Next to the [present] lines: a player's lag after clicking another window (GitHub issue 4).
+    if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) std::fputs("[present] the window has the focus\n", stderr);
+    if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) std::fputs("[present] the window lost the focus\n", stderr);
+#endif
     if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) impl_->swapchain_dirty = true;
     // A phone turned from one landscape to the other keeps its size; only
     // the display's transform changes.
