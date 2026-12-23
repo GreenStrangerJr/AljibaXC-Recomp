@@ -6,7 +6,7 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 
 ## [Unreleased]
 
-## [1.03] - 2026-12-22
+## [1.03] - 2026-12-23
 
 See [docs/releases/v1.03.md](docs/releases/v1.03.md).
 
@@ -15,6 +15,11 @@ See [docs/releases/v1.03.md](docs/releases/v1.03.md).
 - Cheat to unlock all original games (Rondo of Blood, Symphony of the Night and Peke),
   located in EXTRA -> CHEATS -> UNLOCK GAMES. When set to OFF, the game goes by your
   original save file.
+- Experimental, European disc only: BOSS RUSH for two players on one PC, sharing the
+  screen. It is off by default: set the environment variable `ALJIBAXC_LOCAL2P=1` before
+  starting the game, then choose either ad hoc entry in the BOSS RUSH menu.
+- Debug mode, Rondo of Blood: press F5 in a stage to play any cutscene. This changes the
+  stage reached in your save.
 
 **FIXED (Original):**
 
@@ -36,6 +41,8 @@ Rondo of Blood:
 - 60 fps: characters no longer twitch when the game pauses, or when you pick up a boss
   orb or a collectible.
 - 60 fps: the health bars, yours and the boss's, now drain and refill smoothly.
+- Symphony of the Night no longer keeps a processor core busy while it waits for the next
+  frame.
 - Android: the status bar no longer stays on screen after switching games.
 
 ## [1.02] - 2026-12-22 (pre-release)
