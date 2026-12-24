@@ -3,6 +3,7 @@
 #pragma once
 #include <vector>
 #include <functional>
+#include "coop_seats.hpp"
 #include "backends.hpp"
 #include <cstdint>
 #include <string>
@@ -67,15 +68,25 @@ public:
     void device_event(const void *event);
     std::uint32_t buttons(std::uint32_t frame) override;
     void sticks(std::uint8_t &lx, std::uint8_t &ly) override;
-    // Two players (local_coop.cpp): player 2 has the second gamepad and, when player 1 has one, the keyboard.
+    // Two players (local_coop.cpp): each has one device, the keyboard included (coop_seats.hpp).
     std::uint32_t buttons2() override;
     void sticks2(std::uint8_t &lx, std::uint8_t &ly) override;
+    void coop(bool on) override;
+    bool coop_joined() override;
+    void coop_leave() override;
 private:
     bool owns_window_ = true;
     void pump();
     void gamepad_plugged(std::uint32_t id);
     void gamepad_unplugged(std::uint32_t id);
-    void *window_{}, *renderer_{}, *texture_{}, *pad_{}, *pad2_{};
+    void *open_pad(std::uint32_t id) const;
+    std::uint32_t device_buttons(std::uint32_t id) const;
+    void device_stick(std::uint32_t id, std::uint8_t &lx, std::uint8_t &ly) const;
+    void virtual_pads(std::uint32_t frame);
+    void *window_{}, *renderer_{}, *texture_{};
+    std::vector<void *> pads_;          // the gamepads in use: the first one, or with two players every one
+    CoopSeats seats_;
+    std::uint32_t told_[2]{};           // the seats as last written to the log
     bool quit_{}, dump_req_{}, report_req_{}, menu_req_{}, menu_available_{}, debug_toggle_{}, debug_pause_{};
     std::uint32_t suppressed_{};
     std::vector<std::pair<int, int>> clicks_;

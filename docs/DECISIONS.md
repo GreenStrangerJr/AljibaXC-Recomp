@@ -212,3 +212,6 @@ are written into the receive buffer, and player 2 is made a second local player 
 runs (local_coop.cpp). No new AOT hooks: five functions are wrapped by address, reached because their callers are in other units.
 Rejected: building real packets for the PDP calls (sequence numbers and checksums for nothing). ALJIBAXC_LOCAL2P=1 turns it on; without
 it nothing is wrapped. European disc only: the addresses have no US counterpart yet.
+2026-12-24, who has which device (coop_seats.hpp): player 1 keeps the one that chose COOP, player 2 is the next other one (keyboard and touch
+count) that presses a button; the character screen waits for it, as the game waits for a partner. No list of controllers in OPTIONS: it would
+have to tell equal pads apart and be right before anyone plays; pressing a button says it without a menu. Before, it went by the order of plugging in.

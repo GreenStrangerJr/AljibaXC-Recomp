@@ -654,6 +654,9 @@ TexTarget g_key{"key_c00", {0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}, fals
 TexTarget g_save{"save00", {}, false, "gl_pack.res", {0, 114}};
 // CONTROL METHOD's descriptions: the analog one (rows 0-63) becomes ANALOG + BUTTONS' while chosen.
 TexTarget g_desc{"key_c02", {}, false, "opening.res", {0, 64}};
+// The BOSS RUSH menus' labels: row 2 is HOST and, right of it, what the entry does (in
+// Spanish on into row 3, whose left is CLIENT). Row 17: END ad hoc mode? and START ad hoc mode?
+TexTarget g_net{"boss01", {2, 3, 17}, false, "net.res"};
 psprecomp::Runtime *g_rt = nullptr;
 
 // A line of a save message in its language's own font (15 rows; centred by the caller).
@@ -1969,6 +1972,63 @@ void hook_ctrl_draw(psprecomp::Runtime &rt, AllegrexContext &c) {
 }  // namespace
 
 void set_native_menu_services(NativeMenuServices s) { g_services = std::move(s); }
+void native_menu_coop_labels(psprecomp::Runtime &rt, bool coop) {
+    static std::string built;
+    static Bitmap row, question;
+    const std::string dir = dir_now();
+    if (built != dir) {
+        built = dir;
+        if (!g_net.load(dir)) return;
+        // en fr ge it sp; the box has room for about 19 letters.
+        static const char *const kWhat[] = {"2 LOCAL PLAYERS", "2 JOUEURS LOCAUX", "2 LOKALE SPIELER", "2 GIOCATORI LOCALI", "2 JUGADORES LOCALES"};
+        row.w = g_net.tex.w; row.px.assign(std::size_t(row.w) * row.h, 0);
+        const auto centred = [&](const Bitmap &b, int x0, int w) {      // as the game draws them: 170 and 222 wide
+            for (int y = 0; y < row.h; y++)
+                for (int x = 0; x < std::min(b.w, w); x++) row.px[std::size_t(y) * row.w + x0 + std::max(0, (w - b.w) / 2) + x] = b.px[std::size_t(y) * b.w + x];
+        };
+        const int lang = table_index(dir);
+        centred(render_text(kGlyphTables[0], "COOP"), 0, 170);
+        centred(render_text(kGlyphTables[lang], kWhat[lang]), 170, 222);
+        static const char *const kEnd[] = {"END COOP?", "QUITTER COOP?", "COOP BEENDEN?", "USCIRE DA COOP?", "SALIR DE COOP?"};
+        question = render_text(kGlyphTables[lang], kEnd[lang]);
+        if (dir == "sp") {                                              // the font has no turned question mark
+            Bitmap turned = render_text(kGlyphTables[lang], "?");
+            std::reverse(turned.px.begin(), turned.px.end());
+            question = join(turned, question, 2);
+        }
+    }
+    static int shown = -1;
+    if (!g_net.tex.w) return;
+    if (shown != int(coop) || g_net.rows.empty()) {
+        shown = coop;
+        for (const int r : g_net.touched) g_net.restore_row(r);
+        if (coop) {
+            g_net.set_row(2, row, row.w);
+            g_net.set_row(17, question, 170, 170);
+            for (int y = 0; y < 14; y++) std::fill_n(g_net.rows[3].begin() + std::ptrdiff_t(y * g_net.tex.w + 170), 222, std::uint8_t(g_net.clear));
+        }
+    }
+    g_net.sync(rt);
+}
+
+std::string native_menu_name(const std::string &text) {
+    constexpr int kColumns = 18, kCell = 14;                // menu04: A-Z, some signs, then the digits from row 2
+    static const int space = [] {                           // the first cell with nothing in it
+        const Texture *t = source(0, 2);
+        for (int i = 0; t && i < 127 && (i / kColumns + 1) * kCell <= t->h; i++) {
+            bool empty = true;
+            for (int k = 0; k < kCell * kCell && empty; k++)
+                empty = (t->pal[t->idx[std::size_t(i / kColumns * kCell + k / kCell) * t->w + i % kColumns * kCell + k % kCell] % t->pal.size()] >> 24) == 0;
+            if (empty) return i;
+        }
+        return 0;
+    }();
+    std::string out;
+    for (const char ch : text.substr(0, 8))
+        out += char(ch >= 'A' && ch <= 'Z' ? ch - 'A' : ch >= '0' && ch <= '9' ? ch - '0' + 2 * kColumns : ch == '!' ? 26 : space);
+    return out;
+}
+
 bool native_menu_quit_requested() { return g_quit.load(); }
 
 void native_menu_folder_chosen(int action, const std::string &path) {

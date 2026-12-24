@@ -1607,6 +1607,15 @@ Offsets in BOOT.BIN (+0x08804000). Used by recomp/host/local_coop.cpp.
   their own hearts, takes damage; whip hits on the werewolf take 8 from either player (none from player 2 before the fix); run timer 60 a second; boss
   killed, portal, next boss, STAGE CLEAR; player 2's death gives GAME OVER; RETRY, END, then a rush for one is normal. Boss rooms 106, 108, 110
   and 112 were entered. 30 fps: moves and hits. Without the variable the HOST entry asks about ad hoc mode as before.
+- Labels and names (2026-12-24): the lobby's words are the picture boss01 of net.res (512x256, rows of 14; row 2 is HOST at x 0-170 and its
+  description at 170-392, Spanish on into row 3). STAND ALONE's plate uses the same HOST. The partner's name: 0x486F3A, a byte a letter, length at
+  0x486F44; own name 2C948 / 2C970 (save slot). Drawn by 0xBB124: cell n of menu04, 18 cells of 14 a row: 0-25 A-Z, 26 !, 36-45 the digits.
+- START in a stage: the box is drawn by 0xBB82C (fade 0x486614, which question 0x486618); "END ad hoc mode?" is row 17 (y 238) of boss01,
+  x 0-170. The refusal sound is id 3 of the bank at 0x2C8398 (0x7E0F4), as for a locked course (0xD7604); CLIENT plays it, and the recorded
+  sound is the same sample for sample.
+- Checked with ALJIBAXC_VIRTUAL_PADS (SDL's virtual gamepads, so the real device code runs; --press goes around it): the second of three pads
+  chose COOP and stayed player 1, the third joined after player 1 confirmed, was unplugged, the first took over; the keyboard joined, left, a pad
+  took its place; player 1's pad unplugged, another took over; labels in five languages; one player, with and without the variable.
 
 ## Symphony of the Night: the wait for each frame (2026-12-23)
 
@@ -1617,3 +1626,14 @@ Offsets in BOOT.BIN (+0x08804000). Used by recomp/host/local_coop.cpp.
 - Both loops are in the USA and Korea files in the same shape (searched in PS.ELF and dra.bin), so no addresses are needed. Only EU was run.
 - Checked, Linux, EU, start to the prologue, NAPS=0 against the fix: 1441 frames in a row, every picture of one is in the other, identical, in order; loads end
   1-10 frames apart, because in `--fast` the old naps also moved game time (20,000 dispatches = 450 us). NAPS=0 twice: identical.
+
+## 2026-12 What sets character draws apart from scenery (GitHub issue 9, Adreno 630)
+
+102 GE dumps (build/captures/report_*/gedump_1 and _2, EU), lit draws that write depth: 52,765 skinned, 246,449 not.
+- Same in both: depth test GREATER, blending (all but 112 skinned draws), culling, material update 7, no stencil, no fog, CLUT textures.
+- Light 0 on: 91 % of the skinned draws, 0.2 % of the others. Skinned draws also have normals, mostly no vertex colour, and mostly
+  an alpha test of > 127 or > 150 where scenery has > 0. Skinning itself is done on the CPU (GPU decode is off by default).
+- No draw uses LESS or LEQUAL, so PPSSPP's Adreno 6xx workaround (pull request 23146: gl_FragDepth for discarding LESS draws) cannot
+  apply here and was not ported.
+- PPSSPP's UNIFORM_INDEXING_BROKEN (Adreno 5xx, seen on a 506) is wrong lighting from a loop over the lights, not missing models:
+  similar code, another GPU and another symptom. Not confirmed on a 630.

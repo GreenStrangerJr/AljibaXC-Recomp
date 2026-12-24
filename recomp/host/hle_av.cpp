@@ -39,8 +39,15 @@ struct ScriptedInput : InputBackend {
         std::uint32_t b = 0;
         const std::uint32_t frame = kernel().vcount();
         for (auto &p : config().presses2) if (frame >= p.from && frame <= p.to) b |= p.buttons;
+        joined = joined || (b & ~held2);
+        held2 = b;
         return b;
     }
+    void coop(bool) override { joined = false; }
+    bool coop_joined() override { buttons2(); return joined; }
+    void coop_leave() override { joined = false; }
+    bool joined = false;
+    std::uint32_t held2 = 0;
 };
 NullVideo g_null_video; NullAudio g_null_audio; ScriptedInput g_scripted_input;
 VideoBackend *g_video = &g_null_video; AudioBackend *g_audio = &g_null_audio; InputBackend *g_input = &g_scripted_input;

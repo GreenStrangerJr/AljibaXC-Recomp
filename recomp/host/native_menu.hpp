@@ -26,6 +26,12 @@ bool install_native_menu(psprecomp::Runtime &rt);
 void native_menu_folder_chosen(int action, const std::string &path);
 // Each frame, on the main thread: imports or exports after the dialog.
 void native_menu_poll();
+// Two players on this machine (local_coop.cpp): the BOSS RUSH menus say COOP where they said
+// HOST, and the question on START says END COOP?. Each tick while they are open. coop false: HOST again (the plate over STAND ALONE's
+// course and character screens is the same picture).
+void native_menu_coop_labels(psprecomp::Runtime &rt, bool coop);
+// A name in the game's own numbers for its letters (as in the save files), at most 8.
+std::string native_menu_name(const std::string &text);
 // END GAME was chosen on the title menu.
 bool native_menu_quit_requested();
 }  // namespace aljibaxc

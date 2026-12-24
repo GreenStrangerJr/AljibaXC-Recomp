@@ -35,6 +35,9 @@ struct InputBackend {
     // Player 2 (local_coop.cpp).
     virtual std::uint32_t buttons2() { return 0; }
     virtual void sticks2(std::uint8_t &lx, std::uint8_t &ly) { lx = 128; ly = 128; }
+    virtual void coop(bool on) { (void)on; }        // a session begins: the device used last is player 1's; or ends
+    virtual bool coop_joined() { return false; }    // player 2 has a device
+    virtual void coop_leave() {}                    // player 2 gives it back
 };
 VideoBackend &video();
 AudioBackend &audio();

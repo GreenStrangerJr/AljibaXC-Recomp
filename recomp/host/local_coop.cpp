@@ -6,7 +6,7 @@
 // is told where the other one is. Here one game plays both. docs/RESEARCH.md, "BOSS RUSH
 // for two", has the addresses. What is done, all of it from outside the generated code:
 //
-//  - The lobby. Choosing one of the two ad hoc entries of the BOSS RUSH menu skips the
+//  - The lobby. COOP (the game's HOST) in the BOSS RUSH menu skips the
 //    network and goes on to the course as the host of a two-player session.
 //  - The partner. The game's receive buffer gets the few messages it waits for (the
 //    partner's character, "confirmed", "ready", "at the exit"). The PDP socket id stays 0,
@@ -17,12 +17,16 @@
 //    sub-weapon, pad, the player pointers), so player 2's are put there while it runs, for
 //    its update and for what it picks up, and taken out again after.
 //
-// Player 2 is the other character, on the second gamepad or the keyboard (platform_sdl.cpp).
+// Who plays with what (coop_seats.hpp): player 1 keeps the device that chose COOP. Player 2,
+// the other character, is the next device that presses a button; the character screen waits
+// for it (the game waits for the partner's "confirmed") and shows JOIN IN! in the place of
+// player 2's name until then. The back button there gives the seat back.
 // Known limits: the camera follows player 1; either player's death ends the rush (the
 // game's rule); --record does not keep player 2's input.
 #include "local_coop.hpp"
 #include "backends.hpp"
 #include "kernel.hpp"
+#include "native_menu.hpp"
 #include "release.hpp"
 #include "settings.hpp"
 #include <algorithm>
@@ -33,6 +37,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <span>
+#include <string>
 
 namespace aljibaxc {
 
@@ -63,6 +68,13 @@ constexpr std::uint32_t kHealth = kBase + 0x3F5A28, kHearts = kBase + 0x3F5A2A; 
 constexpr std::uint32_t kSubweapon = kBase + 0x3F5A2C;                            // one byte: the local player's
 constexpr std::uint32_t kNetError = kBase + 0x486E74, kNetState = kBase + 0x486ED4, kNetEvents = kBase + 0x486ED8;
 constexpr std::uint32_t kIsHost = kBase + 0x486EE0;
+constexpr std::uint32_t kPartnerName = kBase + 0x486F3A, kPartnerNameLength = kBase + 0x486F44;   // letters as native_menu_name has them
+constexpr std::uint32_t kCircle = 0x2000;
+constexpr std::uint32_t kQuestionFade = kBase + 0x486614;   // the box with a question and Yes / No: 0 when closed
+constexpr std::uint32_t kPadPressed = kPad + 0x30, kConfirmButtons = kPad + 0x38;
+constexpr std::uint32_t kPlaySound = kBase + 0x7E0F4, kSoundBank = kBase + 0x4450D0, kSystemSounds = kBase + 0x2C8398;
+constexpr std::uint32_t kRefused = 3;                       // of the system sounds: as for a course still locked (0xD7604)
+constexpr std::uint32_t kClientEntry = 2;                   // of the BOSS RUSH menu
 constexpr std::uint32_t kReceived = kBase + 0x488030, kReceivedSize = kBase + 0x2C8320, kPacketHeader = 0x1C;
 // Fields
 constexpr std::uint32_t kIsLocal = 0x466;                   // of a player
@@ -71,7 +83,7 @@ constexpr std::uint32_t kPlayerSize = 0x690;
 constexpr std::uint32_t kState = 0x30;                      // of TaskNet
 constexpr std::uint32_t kCursor = 0x38, kConfirmed = 0x40;  // of TaskNet
 constexpr std::uint32_t kExitCounter = 0x118;               // of TaskGame: ticks player 1 has been at the exit
-constexpr std::uint32_t kMenu = 0x14, kAskNetwork = 0x15, kToCourse = 0x17, kPickFirst = 0x6F, kPickLast = 0x70;
+constexpr std::uint32_t kFadeIn = 0x0A, kMenu = 0x14, kAskNetwork = 0x15, kToCourse = 0x17, kCourse = 0x64, kPickFirst = 0x6F, kPickLast = 0x70;
 constexpr std::uint32_t kMaxHealth = 0x5C, kMaxHearts = 99;
 
 Runtime::RecompiledFunction g_player_init, g_player_update, g_pick_up, g_pad_process, g_net_update;
@@ -79,6 +91,7 @@ bool g_session = false;         // started from the lobby below
 bool g_in_stage = false;
 bool g_swapped = false;         // player 2's things are in player 1's places
 bool g_in_menu = false, g_initializing = false;
+bool g_joined = false;          // player 2 has a device
 std::uint32_t g_character1 = 0;
 std::uint8_t g_subweapon2 = 0;
 float g_x1 = 0, g_y1 = 0;       // where player 1 was a tick ago
@@ -169,8 +182,10 @@ void pad_process(Runtime &rt, AllegrexContext &c) {
         auto &m = rt.memory();
         if (m.load32(kTwoPlayers) == 0) {                   // back in the BOSS RUSH menu, or left it
             g_session = g_in_stage = false;
+            input().coop(false);
             std::fprintf(stderr, "[local2p] v%u session over\n", kernel().vcount());
         } else {
+            if (m.load32(kQuestionFade)) native_menu_coop_labels(rt, true);    // START: END COOP?
             const std::uint32_t game = task_game(m), p2 = m.load32(kPlayer2);
             const bool in_stage = game && p2 && m.contains(p2, kPlayerSize);
             if (in_stage != g_in_stage) {
@@ -285,7 +300,23 @@ void start_session(GuestMemory &m, std::uint32_t net) {
     m.store32(net + kState, kToCourse);                     // as the entry for one player does
     g_session = true; g_in_stage = false;
     g_character1 = 0; g_subweapon2 = 0;
+    g_held2 = ~0u; g_joined = false;
+    input().coop(true);
     std::fprintf(stderr, "[local2p] v%u two players on this machine\n", kernel().vcount());
+}
+
+// Player 2 on the character screen: joined or not yet, and the name.
+bool partner_joined(GuestMemory &m) {
+    const std::uint32_t held = input().buttons2(), pressed = held & ~g_held2;
+    const bool was_in = g_joined;
+    g_held2 = held;
+    if (was_in && (pressed & kCircle)) input().coop_leave();        // not with the press that joined
+    g_joined = input().coop_joined();
+    static const std::string name = native_menu_name("PLAYER 2"), join = native_menu_name("JOIN IN!");
+    const std::string &shown = g_joined || (kernel().vcount() / 40u) % 2u ? name : join;
+    for (std::uint32_t i = 0; i < shown.size(); i++) m.store8(kPartnerName + i, std::uint8_t(shown[i]));
+    m.store32(kPartnerNameLength, std::uint32_t(shown.size()));
+    return g_joined;
 }
 
 void net_update(Runtime &rt, AllegrexContext &c) {
@@ -293,6 +324,15 @@ void net_update(Runtime &rt, AllegrexContext &c) {
     const std::uint32_t net = c.gpr[4];
     if (!g_in_menu && m.contains(net, 0xA0u)) {
         const std::uint32_t state = m.load32(net + kState);
+        if (state >= kFadeIn) native_menu_coop_labels(rt, state < kCourse || m.load32(kTwoPlayers) != 0);
+        if (state == kMenu && m.load32(net + kCursor) == kClientEntry && (m.load32(kPadPressed) & m.load32(kConfirmButtons))) {
+            // Joining another PSP's game: nothing here can do that.
+            kernel().call_guest(c, kPlaySound, {kSoundBank, kSystemSounds, kRefused, 0}, [](AllegrexContext &ctx, std::uint32_t) { Kernel::finish(ctx, 0); });
+            c.gpr[8] = c.gpr[9] = c.gpr[10] = 0xFFFFFFFFu; c.gpr[11] = 0;
+            m.store32(c.gpr[29], 1);
+            std::fprintf(stderr, "[local2p] v%u CLIENT refused\n", kernel().vcount());
+            return;
+        }
         if (state == kMenu) {                               // the question about the network never shows
             g_in_menu = true;
             kernel().call_guest(c, kTaskNetUpdate, {net, c.gpr[5], c.gpr[6], c.gpr[7]}, [&rt, net](AllegrexContext &ctx, std::uint32_t v) {
@@ -304,10 +344,11 @@ void net_update(Runtime &rt, AllegrexContext &c) {
         }
         if (g_session && state >= kPickFirst && state < kPickLast + 5u) {
             g_character1 = m.load32(net + kCursor) & 1u;
+            const bool joined = state > kPickLast || partner_joined(m);     // both confirmed: too late to leave
             Messages out(m);
             if (state <= kPickLast) {
                 out.add(3, 1u - g_character1);
-                out.add(4, m.load32(net + kConfirmed) ? 1u : 0u);
+                out.add(4, joined ? 1u : 0u);
             }
         }
     }
@@ -322,12 +363,12 @@ bool local_coop_enabled() {
     return on;
 }
 bool local_coop_active() { return g_session; }
-bool local_coop_in_stage() { return g_session && g_in_stage; }
 std::uint32_t local_coop_partner_character() { return 1u - g_character1; }
 
 void local_coop_install(Runtime &rt) {
     g_session = g_in_stage = g_swapped = g_in_menu = g_initializing = false;      // BOOT.BIN may be started again (the extras, the text language)
     if (!local_coop_enabled()) return;
+    input().coop(false);
     if (current_release().code != Release::Europe) {
         std::fprintf(stderr, "[local2p] the European disc only\n");
         return;
@@ -345,7 +386,7 @@ void local_coop_install(Runtime &rt) {
             return;
         }
     for (const auto &h : hooks) rt.register_function(h.at, h.wrapper, h.name);
-    std::fprintf(stderr, "[local2p] on: BOSS RUSH, either of the ad hoc entries\n");
+    std::fprintf(stderr, "[local2p] on: BOSS RUSH, COOP\n");
 }
 
 } // namespace aljibaxc
