@@ -94,6 +94,38 @@ std::uint64_t fnv1a(const psprecomp::GuestMemory &m, std::uint32_t start, std::u
     return h;
 }
 
+// The title screen (overlay sel) plays the heavy door (sound 0x63D) when START is
+// pressed and again when START GAME or QUIT is chosen. The PS1 version has no such
+// choice and plays it once, so the first one is left out: PlaySfx (in dra), called
+// from the title's PRESS START state, told apart by its return address. The hook is
+// there only while sel is loaded; sounds in play never go through it.
+// ALJIBAXC_SOTN_DOOR_TWICE=1: both, as the PSP game has it.
+constexpr std::uint32_t kDoorSound = 0x63Du;
+struct TitleDoor { std::uint32_t play_sfx, start_return; };
+constexpr TitleDoor kDoorEurope{0x09142FC8u, 0x09241654u}, kDoorUsa{0x0911E960u, 0x091D33E8u};   // Korea: the USA's files
+TitleDoor g_door{};
+psprecomp::Runtime::RecompiledFunction g_orig_play_sfx = nullptr;
+
+void hook_play_sfx(psprecomp::Runtime &rt, psprecomp::AllegrexContext &c) {
+    if (c.gpr[31] == g_door.start_return && (c.gpr[4] & 0xFFFFu) == kDoorSound) { c.pc = c.gpr[31]; return; }
+    c.pc = g_door.play_sfx;
+    g_orig_play_sfx(rt, c);
+}
+
+// After the slots changed: the hook on while both compiled overlays are in, else the game's own back.
+void update_title_door(psprecomp::Runtime &rt) {
+    const auto has = [](const Slot &slot, const char *name) { return slot.installed && std::strcmp(slot.installed->name, name) == 0; };
+    static const bool twice = std::getenv("ALJIBAXC_SOTN_DOOR_TWICE") != nullptr;
+    const bool wanted = !twice && has(g_slots[0], "dra") && has(g_slots[1], "sel");
+    const auto now = rt.lookup_function(g_door.play_sfx);
+    if (wanted && now && now != &hook_play_sfx) {
+        g_orig_play_sfx = now;
+        rt.register_function(g_door.play_sfx, &hook_play_sfx, "sotn_title_door");
+    } else if (!wanted && now == &hook_play_sfx) {
+        rt.register_function(g_door.play_sfx, g_orig_play_sfx, "recomp_unit_ps_dra_sfx");   // recomp_unit_: compiled code (chaining)
+    }
+}
+
 }  // namespace
 
 bool install_sotn_aot(psprecomp::Runtime &rt) {
@@ -107,6 +139,7 @@ bool install_sotn_aot(psprecomp::Runtime &rt) {
     if (!g_set) return false;                                     // no compiled code for this release: the interpreter
     if (std::getenv("ALJIBAXC_SOTN_INTERPRET")) return false;      // the whole game in the interpreter (diagnostics)
     g_set->install_main(rt);
+    g_door = current_release().code == Release::Europe ? kDoorEurope : kDoorUsa;
     for (std::size_t i = 0; i < g_slots.size(); ++i) g_slots[i] = Slot{g_set->slots[i]};
     g_armed = !std::getenv("ALJIBAXC_SOTN_NO_OVERLAY_AOT");      // overlays in the interpreter, PS.ELF compiled
     g_trace = std::getenv("ALJIBAXC_TRACE_OVERLAYS") != nullptr;
@@ -152,6 +185,7 @@ void sotn_code_loaded(psprecomp::Runtime &rt) {
             std::fprintf(stderr, "[sotn-aot] slot %08X: %s%s\n", slot.base, name.empty() ? "(no overlay)" : name.c_str(),
                          found ? " compiled" : (name.empty() ? "" : " - no matching compiled code, interpreted"));
     }
+    update_title_door(rt);
 }
 
 }  // namespace aljibaxc

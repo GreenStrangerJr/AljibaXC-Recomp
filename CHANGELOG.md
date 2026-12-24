@@ -13,6 +13,13 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 - The last five saves are kept in `save-backups/auto`. If your save gets damaged, the newest
   good one is loaded instead. You can also go back to one with SAVE FILE -> IMPORT.
 
+**FIXED (Original):**
+
+Symphony of the Night:
+
+- The heavy door sound on the title screen now plays once, as on the PlayStation, instead of
+  twice. You hear it when you choose START GAME or QUIT.
+
 **FIXED (Recomp):**
 
 - A crash, a power cut or a full disk while saving no longer ruins your save. If the game

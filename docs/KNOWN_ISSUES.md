@@ -7,7 +7,7 @@ RESEARCH.md when it is fixed or explained.
 
 | Issue | Platforms | What is known |
 |---|---|---|
-| Main game: scenery and HUD only, no Richter, enemies or Death's carriage (GitHub issue 9) | Android 10, Xperia XZ3 (Adreno 630), 1.03 | 2026-12-24: reported without a log. Hypothesis, not confirmed: the driver gets ge.vert's loop over the lights wrong (characters are the draws with a light on, RESEARCH 2026-12). Loop unrolled: stages 0 and 1 look right on two other Android devices, not tried on the phone. Switches for aljibaxc_env.txt, one at a time: `ALJIBAXC_NO_LIGHTING=1`, `ALJIBAXC_NO_DEPTH=1`, `ALJIBAXC_GPU_COMPAT=on` |
+| Main game: scenery and HUD only, no Richter, enemies or Death's carriage (GitHub issue 9) | Android 10, Xperia XZ3 (Adreno 630), 1.03 | 2026-12-24: reported without a log. Hypothesis, not confirmed: the driver gets ge.vert's loop over the lights wrong (characters are the draws with a light on, RESEARCH 2026-12). Loop unrolled: stages 0 and 1 look right on two other Android devices, the reporter's phone still shows no characters with it (GitHub, 2026-12-24), so the loop is not the cause, or not the only one. Set aside by the user 2026-12-25; what is ruled out: RESEARCH, same issue. Switches for aljibaxc_env.txt, one at a time: `ALJIBAXC_NO_LIGHTING=1`, `ALJIBAXC_NO_DEPTH=1`, `ALJIBAXC_GPU_COMPAT=on` |
 | Lag after clicking another window and back (GitHub issue 4) | Windows 10, 4K, highest resolution, while streaming | 2026-12-23: the player's video shows seconds at about 15-20 pictures a second, then full recovery. Not reproduced by the user on Windows at 8X with FIFO (program built before the `[present]` log; about a minute of `[perf]` lines, never under 59.8 fps, present 2.4 ms at most): needs the player's hardware, window mode and log. Hypothesis (code only): FIFO presents hold the game's thread (acquire without a limit, a present every vblank); Android uses mailbox for a like reason. Also possible: swapchain rebuilds, a busy GPU. Test: `ALJIBAXC_PRESENT_MODE=mailbox` against `fifo`, `[present]` log lines (recomp/README.md) |
 | Slow motion when the display takes fewer than 60 pictures a second | Linux (Steam Deck) and Windows (NVIDIA, in a window), both seen | 2026-12-23: with the Deck's screen at 50 Hz the game (1.03) ran in slow motion (seen by eye, not measured). FIFO presents hold the game's thread at every vblank. Possible cause of the slowdown reports on Linux (Stages 0 and 1) and in GitHub issue 8, not shown for either: the same Deck in Desktop Mode at 2X held 60 fps in both stages. 1.03 in Game Mode at 50 Hz with Mesa's `MESA_VK_WSI_PRESENT_MODE=mailbox`: still slow, but that says nothing about mailbox: by its source (gamescope master, VkLayer_FROG_gamescope_wsi.cpp, 2026-12-23) Game Mode's Vulkan layer always gives the driver mailbox, does FIFO itself, and forces FIFO on every program while its frame limiter is on. So a mailbox default may not be enough there. Fix written 2026-12-23: on Windows and Linux submit_and_present waits at most 3 ms for an image and skips that picture when none is free, as present_between does. `ALJIBAXC_PRESENT_WAIT=1` is the old behaviour. User, Deck in Game Mode at 50 Hz (Linux test build): full speed without stutters with the fix, slow motion with the switch; at 60 Hz smooth with the fix. Logs (Stage 0, medians of ~2 s windows with over 20k draws/s): 50 Hz without the fix 50 presents/s but only 24 new pictures/s (33 in 1.03), present 15.4 ms, idle 0; with it 59.9 new/s, present 2.0 ms, idle 6.1 ms, 8-10 pictures skipped a second; 60 Hz 59.9 new/s, 6 pictures skipped in all, in 3 seconds of the run. So a display a little too slow costs far more than its share: the game drops to about half speed. Windows, 50 Hz, NVIDIA, with the fix: full speed in borderless fullscreen (59.9 new/s, no waits), still slow motion in a window (about 19-37 new/s in play). There the image comes at once (0 ms, nothing skipped) and the wait is in the frame fences ("GPU" about 850-950 of every 1000 ms): the work submitted waits for the image, so the 3 ms limit never applies. FIFO, 2 images. The same window with `ALJIBAXC_PRESENT_MODE=mailbox`: full speed (59.9 new/s, no waits), so mailbox is now the Windows default (`ALJIBAXC_PRESENT_MODE=fifo` is the old way). Built and played at the monitor's normal rate, window and fullscreen: smooth, 59.9 new/s throughout. Open: a driver that does not offer mailbox falls back to FIFO and may still slow down in a window; Linux on NVIDIA not tried. A PC too slow for a scene still slows down with any present mode |
 | BOSS RUSH for two on one machine (ALJIBAXC_LOCAL2P=1): prototype | all | 2026-12-24: works on Windows; the user played it, with the join-in change too. Linux and Android not tried. The CLIENT entry is refused with the game's error sound (kept for an online mode, not planned). By design: the camera follows player 1, so player 2 can leave the screen; either death ends the rush; `--record` keeps player 1's input only; European disc only. Grabs that hit player 2 outside its own update measure "last hit" against player 1's health |
@@ -26,22 +26,12 @@ RESEARCH.md when it is fixed or explained.
 
 ## 60 fps, per stage (user's play-through, 2026-12-03)
 
-A ' after the stage number is the game's own mark for an alternate stage. Each entry
-still needs reproducing (a recording replayed on Claude's side)
-before anything is said about its cause.
+A ' after the stage number is the game's own mark for an alternate stage.
 
-| Stage | Issue |
-|---|---|
-| 2' | Sword skeleton: head comes off while it jumps; its sword effect looks broken |
-| 2' | Big shield knight: the same broken sword effect |
-| 2', 5' | Peeping eye: its tail moves at 30 fps |
-| 3' | First miniboss: broken death animation |
-| 3' | Stage boss: its cutscene is wonky, with 60 fps problems |
-| 4' | Water ride animated at 30 fps |
-| 4' | Carmilla: her darkness effect flickers |
-| 5' | Red enemy with the spike ball: death animation at 30 fps |
-| 5' | Flying skeleton moves at 30 fps |
-| 5' | Hydra heads: need a closer look |
+The 2026-12-03 list is closed: none of it is seen any more (user, Windows, 2026-12-25; mostly not known which
+fix did it): 2' sword skeleton's head and sword effect, big shield knight's sword effect; 2', 5' peeping eye's
+tail (RESEARCH, code-posed nodes); 3' first miniboss's death and stage boss's cutscene; 4' water ride and
+Carmilla's darkness; 5' spike ball enemy's death, flying skeleton, Hydra's heads.
 
 Parked as the game's own: stage 0 horses' hind legs twist (also at 30 fps); Death's
 green spawn glow dimmer in extra frames (tick-2 state; not critical); stage 6, the door

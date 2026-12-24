@@ -1641,6 +1641,12 @@ Offsets in BOOT.BIN (+0x08804000). Used by recomp/host/local_coop.cpp.
   while saving, 361 and 388 times: save and copies whole each time. A kill is not a power cut: that case rests on the flush. Cost on the PC: about 30 ms a save.
   In the game (user, Windows, EU): saved in all three games, three new copies; save emptied by hand, the next start put copy 4 back and loaded it.
 
+## 2026-12-25 Symphony of the Night: the title screen's door sound, twice on the PSP
+User: the PS1 version plays the heavy door once; the PSP one on START and again on START GAME / QUIT. Overlay sel, title routine 0x09240B58 (US 0x091D2B50),
+state at 0x091FC440 (US 0x09190D38), table 0x092859A0: state 2 waits for START, plays 0x63D (return 0x09241654, US 0x091D33E8) and goes on; state 7 is START GAME / QUIT,
+plays 0x63D and sets state 6. State 4 (a list of numbers) plays it too. PlaySfx is dra's 0x09142FC8 (US 0x0911E960), called through the pointer at 0x091CF7A0 (US 0x09164098).
+Fix: sotn_overlays.cpp leaves out state 2's call; hook only while sel is loaded. Korea's dra and sel are the USA's, byte for byte. ALJIBAXC_SOTN_DOOR_TWICE=1: as before. User, Windows: one door sound. US, Korea, Linux, Android not tried.
+
 ## 2026-12-24 Symphony of the Night: the developers' debug menu
 TCRF: opened with R3 of a DualShock 3 on a PSP Go; L3 is a no-clip mode (its code not looked for). In PS.ELF the per-frame routine 0x089197C8 calls
 0x0891FC64, then the menu 0x0891F2B0 (US 0x0891CA7C), which tests bit 0x4 of the held buttons (0x08919BA8, the low 16 bits of the pad's
@@ -1662,3 +1668,6 @@ drawn one frame later. User, Windows, EU, 2026-12-24: the text shows and the fun
   apply here and was not ported.
 - PPSSPP's UNIFORM_INDEXING_BROKEN (Adreno 5xx, seen on a 506) is wrong lighting from a loop over the lights, not missing models:
   similar code, another GPU and another symptom. Not confirmed on a 630.
+- 2026-12-24, the reporter's screenshot with the unrolled loop: Richter's whip trail (green), rain, ground and HUD are drawn, Richter is not. So the
+  game runs him and unskinned effects arrive. Left, read in the code: the lit colour (its alpha comes only from the lighting blocks), the alpha
+  test above 127, depth, culling. Not the GPU vertex decode: off unless ALJIBAXC_GPU_DECODE=1. Driver version unknown, no log yet.
