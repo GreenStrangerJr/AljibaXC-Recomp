@@ -1627,6 +1627,20 @@ Offsets in BOOT.BIN (+0x08804000). Used by recomp/host/local_coop.cpp.
 - Checked, Linux, EU, start to the prologue, NAPS=0 against the fix: 1441 frames in a row, every picture of one is in the other, identical, in order; loads end
   1-10 frames apart, because in `--fast` the old naps also moved game time (20,000 dispatches = 450 us). NAPS=0 twice: identical.
 
+## 2026-12-24 Saves: written whole, five copies, a damaged one replaced (save_store.cpp)
+
+- Before: DRACULA.BIN and PARAM.SFO were truncated and rewritten in place; errors at close, of PARAM.SFO and of the folder were not seen, so the
+  game could be told "saved"; an empty file loaded as a success. One save is shared by the main game, Rondo and Symphony.
+- Now: both files are written as `*.new`, flushed (fsync/_commit), then renamed, PARAM.SFO first. Stopped between the two renames, the data is the
+  previous save, whole, and PARAM.SFO is put right at the next load or save. Failure: 0x80110385 to the game, old save untouched.
+- Copies: `save-backups/auto/<number> <time>/<folder>`, five per save folder, only when the game's data differs; with `--ms`, inside that folder.
+- Damaged = the hash does not match AND the file is shorter than a decrypted save, or has the full size with a 512-byte sector of zeros (encrypted data has
+  none). A hash mismatch alone is not enough: PC tools leave the old PARAM.SFO behind. Needs a good copy; the damaged save goes to
+  `save-backups/<time> damaged`. Damage that leaves random bytes, or bad values the game itself saved, is not found.
+- Checked with recomp/tools/save_store_test.cpp (MSVC; GCC in the sniper SDK with ASan and UBSan): 24 and 25 checks, and the program killed at random
+  while saving, 361 and 388 times: save and copies whole each time. A kill is not a power cut: that case rests on the flush. Cost on the PC: about 30 ms a save.
+  In the game (user, Windows, EU): saved in all three games, three new copies; save emptied by hand, the next start put copy 4 back and loaded it.
+
 ## 2026-12-24 Symphony of the Night: the developers' debug menu
 TCRF: opened with R3 of a DualShock 3 on a PSP Go; L3 is a no-clip mode (its code not looked for). In PS.ELF the per-frame routine 0x089197C8 calls
 0x0891FC64, then the menu 0x0891F2B0 (US 0x0891CA7C), which tests bit 0x4 of the held buttons (0x08919BA8, the low 16 bits of the pad's

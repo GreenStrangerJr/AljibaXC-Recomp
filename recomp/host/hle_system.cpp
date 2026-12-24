@@ -8,6 +8,8 @@
 #include "save_data/savedata_crypto.hpp"
 #include "save_data/param_sfo.hpp"
 #include "hle.hpp"
+#include "paths.hpp"
+#include "save_store.hpp"
 #include "release.hpp"
 #include <cstdio>
 #include <filesystem>
@@ -107,7 +109,9 @@ void write_save_extras(Runtime &rt, std::uint32_t p, const fs::path &dir) {
         if (!buf || !size || size > 0x200000 || !rt.memory().contains(buf, size)) continue;
         std::vector<std::uint8_t> d(size);
         rt.memory().copy_out(buf, std::span<std::uint8_t>(d.data(), size));
-        std::ofstream(dir / names[i], std::ios::binary).write(reinterpret_cast<const char *>(d.data()), std::streamsize(size));
+        std::string error;
+        if (save_store::read_file(dir / names[i]) != d && !save_store::replace_file(dir / names[i], d, false, error))
+            std::fprintf(stderr, "[save] %s: %s\n", names[i], error.c_str());
     }
 }
 
@@ -138,9 +142,10 @@ sd::CryptMode save_mode(Runtime &rt, std::uint32_t p) {
     return (g_compiled_sdk_version >> 24) >= 4u ? sd::CryptMode::Mode5 : sd::CryptMode::Mode3;
 }
 
-std::vector<std::uint8_t> read_file(const fs::path &path) {
-    std::ifstream in(path, std::ios::binary);
-    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+// save-backups, next to the game; with another memory stick folder (--ms), inside that one.
+fs::path backup_root() {
+    const std::string &ms = config().ms_dir;
+    return (ms == (app_dir() / "saves").string() ? app_dir() : fs::path(ms)) / "save-backups";
 }
 
 // A save's data file as plaintext: decrypted when PARAM.SFO says it is
@@ -150,22 +155,11 @@ std::vector<std::uint8_t> read_file(const fs::path &path) {
 // often keep the encrypted flag).
 std::vector<std::uint8_t> load_save_file(const fs::path &dir, const fs::path &file, std::uint32_t bufsize,
                                          const std::optional<sd::Block> &key) {
-    std::vector<std::uint8_t> data = read_file(file);
+    std::vector<std::uint8_t> data = save_store::read_file(file);
     if (!key || data.size() <= sd::kEncryptedHeaderSize) return data;
-    std::optional<sd::CryptMode> mode;
-    bool hash_ok = false;
-    if (const auto sfo = sd::ParamSfo::parse(read_file(dir / "PARAM.SFO"))) {
-        if (const auto *params = sfo->binary("SAVEDATA_PARAMS"); params && !params->empty()) mode = sd::mode_from_flags((*params)[0]);
-        if (const auto *list = sfo->binary("SAVEDATA_FILE_LIST"); list && mode) {
-            const std::string name = file.filename().string();
-            for (std::size_t e = 0; e + 32u <= list->size(); e += 32u) {
-                if (std::string(reinterpret_cast<const char *>(list->data() + e), strnlen(reinterpret_cast<const char *>(list->data() + e), 13)) != name) continue;
-                sd::Block stored{};
-                std::copy(list->begin() + std::ptrdiff_t(e + 13u), list->begin() + std::ptrdiff_t(e + 29u), stored.begin());
-                hash_ok = !sd::is_zero(stored) && sd::data_file_hash(data, *mode, &*key) == stored;
-            }
-        }
-    }
+    const save_store::Check known = save_store::check(data, save_store::read_file(dir / "PARAM.SFO"), file.filename().string(), key);
+    const std::optional<sd::CryptMode> mode = known.mode;
+    const bool hash_ok = known.hash_ok;
     const bool sized = bufsize && data.size() == std::size_t(bufsize) + sd::kEncryptedHeaderSize;
     if (!hash_ok && !sized) return data;                          // plaintext
     const sd::CryptMode use = mode.value_or(sd::CryptMode::Mode5);
@@ -197,10 +191,14 @@ void savedata(Runtime &rt, std::uint32_t p) {
     std::error_code ec;
     switch (mode) {
     case 0: case 2: {                                   // (auto)load
-        if (!fs::exists(file, ec)) { result = kNoData; break; }
+        const auto key = game_key(rt, p);
+        const std::string name = file.filename().string();
+        save_store::repair(dir, name, key, backup_root());
+        if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) == 0) { result = kNoData; break; }   // empty: as the sizes request says
         // PSP/PPSSPP saves (encrypted with the game's key), decrypted saves and
         // DXC's older plaintext saves all load (see load_save_file).
-        const std::vector<std::uint8_t> d = load_save_file(dir, file, bufsize, game_key(rt, p));
+        const std::vector<std::uint8_t> d = load_save_file(dir, file, bufsize, key);
+        save_store::keep_copy(dir, name, key, backup_root());
         if (buf && bufsize) {
             const std::size_t n = std::min<std::size_t>(d.size(), bufsize);
             m.copy_in(buf, std::span<const std::uint8_t>(d.data(), n));
@@ -215,7 +213,6 @@ void savedata(Runtime &rt, std::uint32_t p) {
         break;
     }
     case 1: case 3: {                                   // (auto)save
-        fs::create_directories(dir, ec);
         std::vector<std::uint8_t> d(size);
         m.copy_out(buf, std::span<std::uint8_t>(d.data(), size));
         if (g_save_voice >= 0 && g_dxc_voice >= 0 && d.size() > kSaveVoice) d[kSaveVoice] = std::uint8_t(g_dxc_voice);
@@ -237,11 +234,6 @@ void savedata(Runtime &rt, std::uint32_t p) {
             std::fprintf(stderr, "[save] %s: encrypted (mode %d) and signed, as the PSP and PPSSPP write it\n",
                          file.string().c_str(), int(mode));
         }
-        std::ofstream out(file, std::ios::binary);
-        out.write(reinterpret_cast<const char *>(stored.data()), std::streamsize(stored.size()));
-        if (!out) result = 0x80110385;
-        out.close();
-        if (!result && out) ++g_saves_written;
         // The rest of a PSP save folder: PARAM.SFO plus the game's icon/background/sound.
         auto sfo = make_param_sfo(rt, p, dir.filename().string(), file.filename().string());
         if (key && !plain_saves) {
@@ -254,8 +246,17 @@ void savedata(Runtime &rt, std::uint32_t p) {
                 if (const auto offset = parsed->data_offset("SAVEDATA_PARAMS")) sd::sign_param_sfo(sfo, *offset, mode);
             }
         }
-        std::ofstream(dir / "PARAM.SFO", std::ios::binary).write(reinterpret_cast<const char *>(sfo.data()), std::streamsize(sfo.size()));
+        const std::string name = file.filename().string();
+        save_store::keep_copy(dir, name, key, backup_root());        // the one it replaces, if it is not kept yet
+        std::string error;
+        if (!save_store::write_save(dir, name, stored, sfo, error)) {
+            std::fprintf(stderr, "[save] %s: not saved (%s); the previous save is untouched\n", file.string().c_str(), error.c_str());
+            result = 0x80110385;
+            break;
+        }
+        ++g_saves_written;
         write_save_extras(rt, p, dir);
+        save_store::keep_copy(dir, name, key, backup_root(), &d);
         break;
     }
     case 7:                                             // delete
@@ -268,6 +269,7 @@ void savedata(Runtime &rt, std::uint32_t p) {
             put_str(rt, msfree + 12, "1 GB", 8);
         }
         if (msdata) {
+            save_store::repair(dir, file.filename().string(), game_key(rt, p), backup_root());   // an empty save counts as none below
             std::uint64_t used = fs::exists(file, ec) ? fs::file_size(file, ec) : 0;
             put_used_info(rt, msdata + 0x24, used);
             if (!used) result = kNoData;

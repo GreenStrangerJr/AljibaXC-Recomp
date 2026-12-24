@@ -10,9 +10,13 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 
 - Debug mode, Symphony of the Night: press the right stick in (R3) on a gamepad to open
   the debug menu its developers left in the game. Cross closes it.
+- The last five saves are kept in `save-backups/auto`. If your save gets damaged, the newest
+  good one is loaded instead. You can also go back to one with SAVE FILE -> IMPORT.
 
 **FIXED (Recomp):**
 
+- A crash, a power cut or a full disk while saving no longer ruins your save. If the game
+  cannot save, your previous save stays as it was.
 - Windows: the game now starts from a folder with accented or other non-English letters in
   its path. It used to close without a message.
 - Windows and Linux: if the game has to stop because of an error, it now shows what went

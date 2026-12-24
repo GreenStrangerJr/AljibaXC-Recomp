@@ -159,6 +159,7 @@ Settings, including 30 / 60 fps, are in the game's **OPTIONS** and in
 | Folder | Contents |
 |---|---|
 | `saves/PSP/SAVEDATA/<disc ID>` | saves (copy a real PSP's saves here) |
+| `save-backups/auto` | the last five saves, the highest number is the newest |
 | `gpu/textures/<disc ID>` | HD texture pack (PPSSPP format) |
 | `captures/` | debug captures: screenshots, frame dumps, bug reports |
 
