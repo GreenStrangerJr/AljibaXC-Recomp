@@ -2,7 +2,8 @@
 
 With the Vulkan renderer (`ALJIBAXC_GPU=1`), press **F12** where something looks wrong (the F keys work only in debug mode: settings.ini `[debug] debug_mode=1`).
 On a gamepad: press **both sticks in (L3 + R3)**. (Back with both shoulder
-buttons is F11, a frame dump.)
+buttons is F11, a frame dump.) In Symphony of the Night press L3 first: R3 alone
+opens the game's debug menu.
 
 1. F12 starts a report: `build\captures\report_NNN\` (the console prints the
    folder). The **last 5 seconds before F12** are saved as `bNNN.png` (oldest

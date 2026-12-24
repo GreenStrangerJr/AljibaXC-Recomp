@@ -83,13 +83,18 @@ constexpr Range kUsaBoot[] = {
 // arguments, and the data it uses sits in the same layout, 0x62C0 lower.
 constexpr Range kUsaPs[] = {
     {0x08901F68u, 0x08901F88u, 0},           // sceGuSpriteMode, the start of sceGuDrawSprite: the same place
+    {0x08903F0Cu, 0x08903F10u, 0},           // DebugPrint: the same place
     {0x08914440u, 0x08914444u, -0x998},      // the movie player's return addresses from those two
     {0x08914464u, 0x08914468u, -0x974},
     {0x08919E6Cu, 0x08919F28u, -0x183C},     // LoadWallpaper
     {0x0891B2CCu, 0x0891B400u, -0x1D94},     // DrawSolidRect
     {0x0891D68Cu, 0x0891D9F4u, -0x29F8},     // PutDispEnv
+    {0x08932228u, 0x0893222Cu, -0x4C18},     // the last routine that adds to a frame's list
     {0x08932768u, 0x0893277Cu, -0x4CF0},     // GetDxCWallpaperIndex
+    {0x0893B2F0u, 0x0893B5F0u, -0x62C0},     // the debug text's font
     {0x089464D8u, 0x089464E8u, -0x62C0},     // screen width/height, scale x/y
+    {0x08B1F19Cu, 0x08B1F1A0u, -0x62C0},     // the GE list's write pointer
+    {0x08B1F6D0u, 0x08B1F6D4u, -0x62C0},     // DrawSolidRect's state list
     {0x08C629D8u, 0x08C62A3Cu, -0x62C0},     // display environment, clip, screen mode, offsets
     {0x08DED050u, 0x08DED051u, -0x62C0},     // DxCSaveData's wallpaper byte
 };

@@ -81,6 +81,24 @@ if ($Release -or $Test) {
 function Step($m) { Write-Host "`n== $m" -ForegroundColor Cyan }
 function Need($cmd) { if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { throw "$cmd not found in PATH" } }
 function Check($what) { if ($LASTEXITCODE) { throw "$what failed (exit code $LASTEXITCODE)" } }
+# FFmpeg keeps its source files' full paths (error messages) and its configure line:
+# this checkout's folder in them becomes neutral text of the same length, so nothing in
+# the library moves. Then no library may name this folder or the user's own.
+function Remove-BuildPath([string]$file, [string]$folder, [string]$userFolder) {
+    $latin1 = [Text.Encoding]::GetEncoding(28591)                # one byte, one character, both ways
+    $text = $latin1.GetString([IO.File]::ReadAllBytes($file))
+    $own = $folder.TrimEnd('\').Replace('\', '/')
+    if ($text.IndexOf($own, [StringComparison]::Ordinal) -ge 0) {
+        $text = $text.Replace($own, ("/build" + "/" * $own.Length).Substring(0, $own.Length))
+        [IO.File]::WriteAllBytes($file, $latin1.GetBytes($text))
+    }
+    foreach ($f in $folder, $userFolder) {
+        if (-not $f) { continue }
+        foreach ($form in $f.TrimEnd('\'), $f.TrimEnd('\').Replace('\', '/')) {
+            if ($text.IndexOf($form, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$(Split-Path $file -Leaf) names a folder of this computer" }
+        }
+    }
+}
 
 # ---- 1. Tools: Visual Studio's CMake and Ninja, the Android SDK, NDK and a JDK
 Step "tools"
@@ -410,6 +428,7 @@ foreach ($n in $needed) {
 foreach ($so in Get-ChildItem $lib -Filter *.so) {
     & $strip.FullName --strip-unneeded $so.FullName
     Check "llvm-strip $($so.Name)"
+    Remove-BuildPath $so.FullName "$Root" $env:USERPROFILE
 }
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::Open($unsigned, [System.IO.Compression.ZipArchiveMode]::Update)

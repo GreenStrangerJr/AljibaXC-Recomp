@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <bit>
 #include <cstdio>
+#include <string>
+#include <vector>
 
 namespace aljibaxc {
 namespace {
@@ -48,6 +50,22 @@ constexpr PsAddr kMovieModeReturn = 0x08914440, kMovieSpriteReturn = 0x08914464;
 constexpr int kMoviePerfectWidth = 369;
 // SOTN SIZE 4:3: the movie's width for the game's own; 0: not one of its two.
 constexpr int movie_width_43(std::uint32_t own) { return own == std::uint32_t(kGameWidth) ? 362 : own == std::uint32_t(kMoviePerfectWidth) ? 320 : 0; }
+
+// The developers' debug menu (R3 in debug mode, platform_sdl.cpp) and the other debug text.
+// DebugPrint(x, y, colour, text) queues 8x8 letters, which the game's CPU writes into VRAM once
+// the GE is done; the Vulkan renderer shows its own picture, so only the menu's black box
+// was seen. The text is kept here instead and drawn by the GE, at the start of the last
+// routine that adds to the frame's list (the screen is its target there, 480x272).
+constexpr PsAddr kDebugPrint = 0x08903F0C, kFrameLast = 0x08932228;
+constexpr PsAddr kDebugFont = 0x0893B2F0;    // from the space on, 8 bytes a letter, bit 0 the left pixel
+constexpr PsAddr kListPointer = 0x08B1F19C;  // where the next GE command goes
+constexpr PsAddr kPlainState = 0x08B1F6D0;   // the list DrawSolidRect calls first: untextured
+constexpr std::uint32_t kPlainVertex = 0x80019C;   // DrawSolidRect's: colour 8888, float position, screen coordinates
+constexpr std::uint32_t kMaxRuns = 3072;     // rows of lit pixels a frame, 32 bytes each (the menu needs about 1700)
+
+psprecomp::Runtime::RecompiledFunction g_orig_frame_last = nullptr;
+struct DebugText { int x, y; std::string text; };
+std::vector<DebugText> g_debug_text;         // printed since the last draw
 
 psprecomp::Runtime::RecompiledFunction g_orig_load_wallpaper = nullptr, g_orig_solid_rect = nullptr;
 psprecomp::Runtime::RecompiledFunction g_orig_sprite_mode = nullptr, g_orig_draw_sprite = nullptr;
@@ -136,9 +154,82 @@ void hook_draw_sprite(psprecomp::Runtime &rt, AllegrexContext &c) {
     g_orig_draw_sprite(rt, c);
 }
 
+void hook_debug_print(psprecomp::Runtime &rt, AllegrexContext &c) {
+    if (g_debug_text.size() < 64) {                                // 64: nothing is drawn while a movie plays
+        DebugText t{std::int32_t(c.gpr[4]), std::int32_t(c.gpr[5]), {}};
+        for (std::uint32_t a = c.gpr[7]; t.text.size() < 128 && rt.memory().contains(a, 1); ++a) {
+            const char ch = char(rt.memory().load8(a));
+            if (!ch) break;
+            t.text += ch;
+        }
+        g_debug_text.push_back(std::move(t));
+    }
+    c.pc = c.gpr[31];
+}
+
+// The kept text as white rectangles, one per run of lit pixels. The vertices have a buffer of
+// their own, taken when text is first drawn: the game's list only gets seven words.
+void draw_debug_text(psprecomp::Runtime &rt) {
+    auto &m = rt.memory();
+    static const std::uint32_t buffer = [] {
+        const std::uint32_t at = kernel().block_addr(kernel().alloc_block("AljibaXC debug text", 1, kMaxRuns * 32u, 0));
+        if (!at) std::fprintf(stderr, "[sotn-options] no memory for the debug menu's text\n");
+        return at;
+    }();
+    if (!buffer) return;
+    std::uint32_t runs = 0, at = buffer;
+    const auto corner = [&](int x, int y) {
+        m.store32(at, 0xFFFFFFFFu); store_f(rt, at + 4, float(x)); store_f(rt, at + 8, float(y)); store_f(rt, at + 12, 1.0f);
+        at += 16;
+    };
+    for (const DebugText &t : g_debug_text) {
+        int x = t.x, y = t.y;
+        for (const char ch : t.text) {
+            if (ch == '\n') { x = t.x; y += 8; continue; }
+            if (ch > ' ' && ch < 0x7F)
+                for (int row = 0; row < 8; ++row) {
+                    const unsigned bits = m.load8(kDebugFont + std::uint32_t(ch - ' ') * 8u + std::uint32_t(row));
+                    for (int from = 0; from < 8; ++from) {
+                        if (!(bits >> from & 1u)) continue;
+                        int to = from + 1;
+                        while (to < 8 && (bits >> to & 1u)) ++to;
+                        if (runs == kMaxRuns) break;
+                        corner(x + from, y + row); corner(x + to, y + row + 1);
+                        ++runs; from = to;
+                    }
+                }
+            x += 8;
+        }
+    }
+    if (!runs) return;
+    std::uint32_t list = m.load32(kListPointer);
+    const auto command = [&](std::uint32_t word) { m.store32(list, word); list += 4; };
+    const auto base = [](std::uint32_t a) { return 0x10000000u | (a >> 8 & 0xFF0000u); };
+    const std::uint32_t state = kPlainState;
+    command(base(state)); command(0x0A000000u | (state & 0xFFFFFFu));      // CALL, as DrawSolidRect does
+    command(0x21000000u);                                                  // no blending
+    command(0x12000000u | kPlainVertex);
+    command(base(buffer)); command(0x01000000u | (buffer & 0xFFFFFFu));    // the vertices
+    command(0x04060000u | runs * 2u);                                      // rectangles, two corners each
+    m.store32(kListPointer, list);
+}
+
+void hook_frame_last(psprecomp::Runtime &rt, AllegrexContext &c) {
+    if (!g_debug_text.empty()) { draw_debug_text(rt); g_debug_text.clear(); }
+    c.pc = kFrameLast;
+    g_orig_frame_last(rt, c);
+}
+
 }  // namespace
 
 void install_sotn_options(psprecomp::Runtime &rt) {
+    if (settings().debug_mode != 0) {
+        g_orig_frame_last = rt.lookup_function(kFrameLast);
+        if (g_orig_frame_last) {
+            rt.register_function(kDebugPrint, &hook_debug_print, "sotn_debug_print");
+            rt.register_function(kFrameLast, &hook_frame_last, "sotn_debug_text");
+        } else std::fprintf(stderr, "[sotn-options] the debug menu's text needs the compiled code\n");
+    }
     kernel().set_merge_naps(true);                                 // its wait for each frame (kernel.cpp nap)
     rt.register_function(kGetWallpaperIndex, &hook_get_wallpaper_index, "sotn_wallpaper_index");
     g_orig_load_wallpaper = rt.lookup_function(kLoadWallpaper);

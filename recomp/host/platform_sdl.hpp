@@ -56,6 +56,9 @@ public:
     // After the menu closes: buttons still held (the one that closed it) do not
     // reach the game until they are released.
     void hold_until_released() { suppressed_ = ~0u; }
+    // Symphony of the Night is running: R3 (right stick pressed in) reaches it while debug
+    // mode is on, and opens the debug menu its developers left in.
+    void set_sotn_debug_menu(bool on) { sotn_debug_menu_ = on; }
     // Mouse clicks in the window since the last call, in PSP screen coordinates (480x272).
     std::vector<std::pair<int, int>> take_clicks() { auto c = std::move(clicks_); clicks_.clear(); return c; }
     // F4 (debug mode): show or hide the debug overlay.
@@ -88,6 +91,7 @@ private:
     CoopSeats seats_;
     std::uint32_t told_[2]{};           // the seats as last written to the log
     bool quit_{}, dump_req_{}, report_req_{}, menu_req_{}, menu_available_{}, debug_toggle_{}, debug_pause_{};
+    bool sotn_debug_menu_{};            // set_sotn_debug_menu
     std::uint32_t suppressed_{};
     std::vector<std::pair<int, int>> clicks_;
     int burst_left_ = 0;                // F9: images still to capture in the current burst

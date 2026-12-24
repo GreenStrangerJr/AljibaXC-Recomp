@@ -1627,6 +1627,17 @@ Offsets in BOOT.BIN (+0x08804000). Used by recomp/host/local_coop.cpp.
 - Checked, Linux, EU, start to the prologue, NAPS=0 against the fix: 1441 frames in a row, every picture of one is in the other, identical, in order; loads end
   1-10 frames apart, because in `--fast` the old naps also moved game time (20,000 dispatches = 450 us). NAPS=0 twice: identical.
 
+## 2026-12-24 Symphony of the Night: the developers' debug menu
+TCRF: opened with R3 of a DualShock 3 on a PSP Go; L3 is a no-clip mode (its code not looked for). In PS.ELF the per-frame routine 0x089197C8 calls
+0x0891FC64, then the menu 0x0891F2B0 (US 0x0891CA7C), which tests bit 0x4 of the held buttons (0x08919BA8, the low 16 bits of the pad's
+word at 0x08B41F44). No other flag guards it. It has its own loop: up / down over 12 rows, left / right change a row, Cross closes it.
+The host sends R3 as 0x4 to PS.ELF only, in debug mode only, and not while L3 is held (both = bug report): platform_sdl.cpp, main.cpp.
+User, Windows, EU: R3 opens it, but only its black box showed (x 304, 176x112, a GE rectangle, 0x0891EFD8). Cause: its text goes through
+DebugPrint 0x08903F0C, a queue that 0x089040F4 writes into the framebuffer with the CPU after the GE is done; the Vulkan renderer shows its own
+picture and never sees those pixels. Fix (sotn_options.cpp, debug mode only): the text is kept at DebugPrint and drawn as GE rectangles at the start of
+0x08932228 (US 0x0892D610), the last routine that adds to the frame's list; font 0x0893B2F0. Text printed after that (the GpuEmuInfo line) is
+drawn one frame later. User, Windows, EU, 2026-12-24: the text shows and the functions work. US addresses matched by reading its code.
+
 ## 2026-12 What sets character draws apart from scenery (GitHub issue 9, Adreno 630)
 
 102 GE dumps (build/captures/report_*/gedump_1 and _2, EU), lit draws that write depth: 52,765 skinned, 246,449 not.

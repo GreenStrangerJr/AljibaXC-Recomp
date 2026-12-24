@@ -419,6 +419,7 @@ void *SdlPlatform::open_pad(std::uint32_t id) const {
 
 namespace {
 enum : std::uint32_t { SELECT = 0x1, START = 0x8, UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80,
+               R3 = 0x4,   // a DualShock 3 on a PSP Go
                L = 0x100, R = 0x200, TRIANGLE = 0x1000, CIRCLE = 0x2000, CROSS = 0x4000, SQUARE = 0x8000 };
 // Keyboard: WASD the d-pad, I/J/K/L the face buttons (as they sit on the
 // pad), U/O the shoulders, Enter/Space Start/Select; the arrow keys are the
@@ -504,6 +505,11 @@ std::uint32_t SdlPlatform::buttons(std::uint32_t frame) {
         }
     }
     for (const auto &d : devices) if (!seats_.on() || d.id == seats_.seat(0)) b |= d.held;
+    if (sotn_debug_menu_ && settings().debug_mode != 0)
+        for (void *p : pads_) {                         // not with L3: both together are the bug report (pump)
+            auto *pad = static_cast<SDL_Gamepad *>(p);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK) && !SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK)) b |= R3;
+        }
     suppressed_ &= b;                                   // released buttons count again
     return b & ~suppressed_;
 }

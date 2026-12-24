@@ -6,6 +6,11 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 
 ## [Unreleased]
 
+**NEW:**
+
+- Debug mode, Symphony of the Night: press the right stick in (R3) on a gamepad to open
+  the debug menu its developers left in the game. Cross closes it.
+
 **FIXED (Recomp):**
 
 - Windows: the game now starts from a folder with accented or other non-English letters in

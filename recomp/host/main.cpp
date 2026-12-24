@@ -918,6 +918,11 @@ static int run_host(int argc, char **argv) {
     unsigned presented = 0;
 #ifdef ALJIBAXC_SDL
     SdlPlatform sdl;
+    {   // Symphony of the Night: its developers' debug menu on R3, in debug mode
+        std::string up = exec_path;
+        for (auto &ch : up) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        sdl.set_sotn_debug_menu(!is_boot && up.ends_with("/PS.ELF"));
+    }
     // ALJIBAXC_GPU=1: the Vulkan renderer ported from Yakumo, with its own window; the
     // SDL platform attaches to it for input. Without Vulkan: the software renderer.
     bool windowed = false;

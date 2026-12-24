@@ -151,6 +151,7 @@ Gamepads work too.
 | F9 | screenshots of the next 60 frames |
 | F11 | frame dump |
 | F12 | bug report |
+| R3 (gamepad) | Symphony of the Night: its hidden debug menu; Cross closes it |
 
 Settings, including 30 / 60 fps, are in the game's **OPTIONS** and in
 `settings.ini`. Folders next to the program:
