@@ -1,0 +1,76 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "AljibaXC",
+  "repo": "GreenStrangerJr/AljibaXC-Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image (.iso) of Castlevania: The Dracula X Chronicles",
+      "help": "Europe (ULES00841) v1.03, USA (ULUS10277) v1.02 or Korea (ULKS46155) v2.00.",
+      "formats": [{ "type": "file", "extensions": ["iso"] }]
+    }
+  ],
+  "start": {
+    "program": ["AljibaXC.exe", "AljibaXC"],
+    "args": ["--iso", "{input:game}"]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{install}/settings.ini" }],
+      "ensure": { "graphics/gpu_res": "4" }
+    }
+  ],
+  "settings": [
+    {
+      "id": "framerate",
+      "label": "Frame Rate",
+      "help": "30 fps is the PSP original.",
+      "choices": [
+        { "label": "30 fps", "set": { "display/framerate": "30" } },
+        { "label": "60 fps", "set": { "display/framerate": "60" } }
+      ],
+      "defaults": { "display/framerate": "60" }
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "What the game draws at. 480x272 is the PSP's own.",
+      "choices": [
+        { "label": "Window's size", "set": { "graphics/gpu_res": "0" } },
+        { "label": "480x272", "set": { "graphics/gpu_res": "1" } },
+        { "label": "960x544", "set": { "graphics/gpu_res": "2" } },
+        { "label": "1440x816", "set": { "graphics/gpu_res": "3" } },
+        { "label": "1920x1088", "set": { "graphics/gpu_res": "4" } },
+        { "label": "2400x1360", "set": { "graphics/gpu_res": "5" } },
+        { "label": "2880x1632", "set": { "graphics/gpu_res": "6" } },
+        { "label": "3360x1904", "set": { "graphics/gpu_res": "7" } },
+        { "label": "3840x2176", "set": { "graphics/gpu_res": "8" } }
+      ],
+      "defaults": { "graphics/gpu_res": "4" }
+    },
+    {
+      "id": "window_mode",
+      "label": "Window Mode",
+      "choices": [
+        { "label": "Windowed", "set": { "display/window_mode": "0" } },
+        { "label": "Borderless", "set": { "display/window_mode": "1" } },
+        { "label": "Fullscreen", "set": { "display/window_mode": "2" } }
+      ],
+      "defaults": { "display/window_mode": "0" }
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect Ratio",
+      "help": "Original keeps the PSP's shape, with black bars where needed.",
+      "choices": [
+        { "label": "Original", "set": { "vulkan/aspect": "0" } },
+        { "label": "Stretch", "set": { "vulkan/aspect": "1" } }
+      ],
+      "defaults": { "vulkan/aspect": "0" }
+    }
+  ],
+  "saves": ["{install}/saves/PSP/SAVEDATA"]
+}

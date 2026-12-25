@@ -199,6 +199,7 @@ rm -rf "$WORK"; mkdir -p "$STAGE/lib" "$STAGE/game" "$STAGE/saves" "$STAGE/licen
 cp "$EXE" "$STAGE/"
 cp -a "$DIST"/lib/. "$STAGE/lib/"
 cp "$DIST/README.txt" "$STAGE/"
+cp "$ROOT/recomplauncher.json" "$STAGE/"            # for RecompLauncher
 cp "$DIST/aljibaxc_icon.png" "$STAGE/"
 echo "Put your disc image (.iso) of Castlevania: The Dracula X Chronicles ($RELEASES) in this folder. Any file name works." > "$STAGE/game/PUT YOUR ISO HERE.txt"
 echo "Your saves are kept here (PSP/SAVEDATA/$SAVE_FOLDER). Saves from a real PSP can be copied in." > "$STAGE/saves/SAVES GO HERE.txt"
