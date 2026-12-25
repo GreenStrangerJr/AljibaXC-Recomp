@@ -90,6 +90,14 @@ the build's own portable folder (`build\dist\AljibaXC`, not the project's
 `licenses` folder (with the license of every library vcpkg built), `SOURCE.txt`
 (the source of this version) and the empty `game` and `saves` folders.
 
+`recomplauncher.json` (project root) goes at the top of the Windows and Linux
+packages: RecompLauncher reads it to ask for the disc image, start the game with
+`--iso` and back up `saves/PSP/SAVEDATA`. Update it when the program's name, that
+option, the save folder, the supported releases, or the names, sections, values
+or defaults of the settings it lists change. Its `ensure` starts launcher installs
+at 1920x1088 (`gpu_res=4`; the game alone starts at 960x544). Leave `settings.ini`
+out of its `saves`: it holds the full path of the player's disc image.
+
 Both scripts then refuse the package if any file
 
 - is named like game data or player files (`*.iso`, `*.cso`, `EBOOT*`,

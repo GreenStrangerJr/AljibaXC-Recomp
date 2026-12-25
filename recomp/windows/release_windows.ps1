@@ -84,6 +84,7 @@ New-Item -ItemType Directory -Force $stage, (Join-Path $stage "game"), (Join-Pat
 Copy-Item $exe $stage
 Get-ChildItem (Join-Path $dist "*.dll") | Copy-Item -Destination $stage
 Copy-Item (Join-Path $dist "README.txt") $stage
+Copy-Item (Join-Path $Root "recomplauncher.json") $stage          # for RecompLauncher
 Set-Content -Path (Join-Path $stage "game\PUT YOUR ISO HERE.txt") -Value "Put your disc image (.iso) of Castlevania: The Dracula X Chronicles ($releaseText) in this folder. Any file name works."
 Set-Content -Path (Join-Path $stage "saves\SAVES GO HERE.txt") -Value "Your saves are kept here (PSP\SAVEDATA\$saveFolder). Saves from a real PSP can be copied in."
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $stage "LICENSE.txt")
