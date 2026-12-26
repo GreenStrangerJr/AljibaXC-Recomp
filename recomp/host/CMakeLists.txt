@@ -246,6 +246,12 @@ if(ALJIBAXC_WITH_SDL)
       if(MSVC)
         set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/core/gpu/vulkan_renderer.cpp" PROPERTIES COMPILE_OPTIONS "/bigobj")
       endif()
+      # The graphics test for a player's device (core/gpu/graphics_test.hpp): that one file only,
+      # so that switching it does not compile the game code again.
+      option(ALJIBAXC_GRAPHICS_TEST "Run the graphics test (never in a release)" OFF)
+      if(ALJIBAXC_GRAPHICS_TEST)
+        set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/core/gpu/graphics_test.cpp" PROPERTIES COMPILE_DEFINITIONS "ALJIBAXC_GRAPHICS_TEST_BUILD=1")
+      endif()
       message(STATUS "AljibaXC: Vulkan renderer (ported from Yakumo) enabled (the default; ALJIBAXC_GPU=0: software renderer)")
     else()
       message(STATUS "AljibaXC: Vulkan not found: Vulkan renderer disabled")

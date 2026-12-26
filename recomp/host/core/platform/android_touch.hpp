@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace aljibaxc::core::android {
 
@@ -17,5 +18,9 @@ namespace aljibaxc::core::android {
 // preview: shown whatever the mode (GAME SETTINGS > TOUCHSCREEN is open).
 // Returns at once; the UI thread applies it.
 void set_touch_controls(int mode, int vibration, int size, bool preview);
+
+// The graphics test's label (graphics_test.hpp), at the top centre over the game.
+// Returns at once; the UI thread shows it.
+void set_test_label(const std::string &text);
 
 } // namespace aljibaxc::core::android

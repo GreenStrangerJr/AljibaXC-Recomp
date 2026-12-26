@@ -202,43 +202,6 @@ layout(set = 1, binding = 1) uniform Object {
     vec4 material_specular; // rgb; w: reverse normals
 } object;
 
-// One light's terms, added to `sum` and `specular`.
-// AljibaXC: this was the body of a loop over the lights. PPSSPP found old Adreno drivers
-// (seen on a 506) getting such a loop over a uniform block's arrays wrong, and a player's
-// Adreno 630 shows no characters, which are the draws with a light on (GitHub issue 9;
-// not confirmed to be the cause). The arithmetic is the loop's.
-void add_light(vec4 position, vec4 direction, vec4 attenuation, vec4 spot, vec3 light_ambient, vec3 light_diffuse,
-    vec3 light_specular, vec3 world_position, vec3 normal, vec3 ambient_material, vec3 diffuse_material,
-    vec3 specular_material, float power, inout vec3 sum, inout vec3 specular) {
-    if (position.w < 0.5) return;
-    int type = int(direction.w + 0.5);
-    int kind = int(attenuation.w + 0.5);
-    vec3 to_light = position.xyz;
-    float scale = 1.0;
-    if (type != 0) {
-        to_light -= world_position;
-        float distance = length(to_light);
-        vec3 k = attenuation.xyz;
-        scale = clamp(1.0 / max(k.x + k.y * distance + k.z * distance * distance, 1e-20), 0.0, 1.0);
-    }
-    to_light = dot(to_light, to_light) > 0.0 ? normalize(to_light) : vec3(0.0, 0.0, 1.0);
-    if (type == 2) {
-        vec3 axis = direction.xyz;
-        axis = dot(axis, axis) > 0.0 ? normalize(axis) : vec3(0.0, 0.0, 1.0);
-        float angle = dot(axis, -to_light);
-        scale *= angle >= spot.y ? pow(max(angle, 0.0), spot.x) : 0.0;
-    }
-    float n_dot_l = dot(normal, to_light);
-    float diffuse = max(n_dot_l, 0.0);
-    if (kind == 2) diffuse = pow(diffuse, power);
-    sum += (light_ambient * ambient_material + light_diffuse * diffuse_material * diffuse) * scale;
-    if (kind == 1 && n_dot_l >= 0.0) {
-        // The viewer is taken to look down z, as the GE does.
-        vec3 half_vector = normalize(to_light + vec3(0.0, 0.0, 1.0));
-        specular += light_specular * specular_material * pow(max(dot(normal, half_vector), 0.0), power) * scale;
-    }
-}
-
 // The GE's per-vertex lighting, evaluated in world space: emissive, plus the
 // global ambient light times the material ambient, plus for each enabled light
 // its ambient, diffuse and specular terms, scaled by distance attenuation and
@@ -263,17 +226,37 @@ void light_vertex(out vec4 color, out vec3 separate_specular) {
 
     vec3 sum = object.emissive.rgb + lighting.ambient.rgb * ambient_material.rgb;
     vec3 specular = vec3(0.0);
-    // AljibaXC: four calls with constant indices, not a loop indexing the block (see add_light).
-#define GE_ADD_LIGHT(i) \
-    add_light(lighting.light_position[i], lighting.light_direction[i], lighting.light_attenuation[i], \
-        lighting.light_spot[i], lighting.light_ambient[i].rgb, lighting.light_diffuse[i].rgb, \
-        lighting.light_specular[i].rgb, world_position, normal, ambient_material.rgb, diffuse_material, \
-        specular_material, power, sum, specular)
-    GE_ADD_LIGHT(0);
-    GE_ADD_LIGHT(1);
-    GE_ADD_LIGHT(2);
-    GE_ADD_LIGHT(3);
-#undef GE_ADD_LIGHT
+    for (int i = 0; i < 4; ++i) {
+        if (lighting.light_position[i].w < 0.5) continue;
+        int type = int(lighting.light_direction[i].w + 0.5);
+        int kind = int(lighting.light_attenuation[i].w + 0.5);
+        vec3 to_light = lighting.light_position[i].xyz;
+        float scale = 1.0;
+        if (type != 0) {
+            to_light -= world_position;
+            float distance = length(to_light);
+            vec3 k = lighting.light_attenuation[i].xyz;
+            scale = clamp(1.0 / max(k.x + k.y * distance + k.z * distance * distance, 1e-20), 0.0, 1.0);
+        }
+        to_light = dot(to_light, to_light) > 0.0 ? normalize(to_light) : vec3(0.0, 0.0, 1.0);
+        if (type == 2) {
+            vec3 axis = lighting.light_direction[i].xyz;
+            axis = dot(axis, axis) > 0.0 ? normalize(axis) : vec3(0.0, 0.0, 1.0);
+            float angle = dot(axis, -to_light);
+            scale *= angle >= lighting.light_spot[i].y ? pow(max(angle, 0.0), lighting.light_spot[i].x) : 0.0;
+        }
+        float n_dot_l = dot(normal, to_light);
+        float diffuse = max(n_dot_l, 0.0);
+        if (kind == 2) diffuse = pow(diffuse, power);
+        sum += (lighting.light_ambient[i].rgb * ambient_material.rgb +
+                lighting.light_diffuse[i].rgb * diffuse_material * diffuse) * scale;
+        if (kind == 1 && n_dot_l >= 0.0) {
+            // The viewer is taken to look down z, as the GE does.
+            vec3 half_vector = normalize(to_light + vec3(0.0, 0.0, 1.0));
+            specular += lighting.light_specular[i].rgb * specular_material *
+                        pow(max(dot(normal, half_vector), 0.0), power) * scale;
+        }
+    }
     float alpha = lighting.ambient.a * ambient_material.a;
     if (object.material_diffuse.w > 0.5) {
         separate_specular = clamp(specular, 0.0, 1.0);

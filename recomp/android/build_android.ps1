@@ -45,6 +45,7 @@ param(
     [switch]$AotProduction,                          # generated code without the write-watch / chain diagnostics (every unit rebuilds; ALJIBAXC_TRACE_WRITE_* then do nothing)
     [switch]$Release,                                # the APK to publish, signed with the release key
     [switch]$Test,                                   # a test of the checkout as it is, never to publish: signed with the release key too, so that it installs over a release (dist\AljibaXC-test-android-arm64.apk)
+    [switch]$GraphicsTest,                           # with -Test: the graphics test for a player's device (core\gpu\graphics_test.hpp; dist\AljibaXC-graphics-test-android-arm64.apk)
     [ValidateSet("Off", "Generate", "Use")]
     [string]$Pgo = "Off",                            # profile-guided optimisation: Generate = instrumented build (records aljibaxc-pgo-*.profraw), Use = built with $PgoData
     [string]$PgoData = "",                           # the merged profile (default: ..\builds\pgo\aljibaxc.profdata beside the project folder)
@@ -63,6 +64,7 @@ if ($Pgo -eq "Use" -and -not (Test-Path $PgoData)) { throw "-Pgo Use: no profile
 if ($Pgo -eq "Use") { $PgoData = (Resolve-Path $PgoData).Path }
 . (Join-Path $Root "recomp\release\release_common.ps1")   # also the test copy (Copy-AljibaXCTestBuild)
 if ($Test -and $Release) { throw "-Test or -Release, not both" }
+if ($GraphicsTest -and -not $Test) { throw "-GraphicsTest goes with -Test" }
 if ($Release -or $Test) {
     if ($NoAot) { throw "-Release and -Test need the game code: leave out -NoAot" }
     if ($Pgo -eq "Generate") { throw "-Release cannot be the instrumented build: leave out -Pgo Generate" }
@@ -221,6 +223,7 @@ Set-Content -Path $toolsNote -Value $tools
       "-DVCPKG_TARGET_TRIPLET=$triplet" "-DVCPKG_OVERLAY_TRIPLETS=$triplets" `
       "-DANDROID_ABI=arm64-v8a" "-DANDROID_PLATFORM=android-29" `
       "-DPSPRECOMP_DIR=$PspRecomp" "-DALJIBAXC_AOT_PRODUCTION=$(if ($AotProduction) { 'ON' } else { 'OFF' })" @AotArgs `
+      "-DALJIBAXC_GRAPHICS_TEST=$(if ($GraphicsTest) { 'ON' } else { 'OFF' })" `
       "-DALJIBAXC_ANDROID_PGO=$($Pgo.ToUpperInvariant())" "-DALJIBAXC_ANDROID_PGO_DATA=$(if ($Pgo -eq 'Use') { $PgoData } else { '' })"
 Check "configure"
 & $cmakeExe --build $build
@@ -458,6 +461,7 @@ if ($Release -or $Test) {
     New-Item -ItemType Directory -Force $distDir | Out-Null
     if ($Test) { $apk = Join-Path $distDir $(if ($Region -eq "All") { "AljibaXC-test-android-arm64.apk" } else { "AljibaXC-test-$Region-android-arm64.apk" }) }
     else { $apk = Join-Path $distDir $(if ($Region -eq "All") { "AljibaXC-$relVersion-android-arm64.apk" } else { "AljibaXC-$relVersion-$Region-android-arm64.apk" }) }
+    if ($GraphicsTest) { $apk = $apk.Replace("AljibaXC-test-", "AljibaXC-graphics-test-") }
     $env:ALJIBAXC_KS_PASS = $keyPass                                  # passed by name, not on the command line
     # A key made before the project's rename is stored as dxc-release: the same key, which
     # published APKs need. keytool lists one "<name>, <date>, PrivateKeyEntry" line each.

@@ -34,6 +34,25 @@ void set_touch_controls(int mode, int vibration, int size, bool preview) {
     env->DeleteLocalRef(type);
 }
 
+void set_test_label(const std::string &text) {
+    auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+    if (env == nullptr) return;
+    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (activity == nullptr) return;
+    jclass type = env->GetObjectClass(activity);
+    env->DeleteLocalRef(activity);
+    if (type == nullptr) return;
+    jmethodID id = env->GetStaticMethodID(type, "setTestLabel", "(Ljava/lang/String;)V");
+    if (id != nullptr) {
+        if (jstring label = env->NewStringUTF(text.c_str())) {
+            env->CallStaticVoidMethod(type, id, label);
+            env->DeleteLocalRef(label);
+        }
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(type);
+}
+
 } // namespace aljibaxc::core::android
 
 // TouchControls.nativeSetButtons(int) (Kotlin: a static method of the object's class).

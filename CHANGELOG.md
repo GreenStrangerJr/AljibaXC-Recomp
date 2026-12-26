@@ -6,30 +6,29 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 
 ## [Unreleased]
 
+## [1.04] - 2026-12-26
+
 **NEW:**
 
-- Debug mode, Symphony of the Night: press the right stick in (R3) on a gamepad to open
-  the debug menu its developers left in the game. Cross closes it.
-- The last five saves are kept in `save-backups/auto`. If your save gets damaged, the newest
-  good one is loaded instead. You can also go back to one with SAVE FILE -> IMPORT.
+- Automatic backups of your last five saves. A damaged save is replaced by the newest good one.
+- Experimental: improved two-player BOSS RUSH on one PC, with its own COOP entry.
+- Debug mode, Symphony of the Night: the developers' hidden debug menu.
+- RecompLauncher support on Windows and Linux.
 
 **FIXED (Original):**
 
 Symphony of the Night:
 
-- The heavy door sound on the title screen now plays once, as on the PlayStation, instead of
-  twice. You hear it when you choose START GAME or QUIT.
+- The door sound on the title screen no longer plays twice.
 
 **FIXED (Recomp):**
 
-- A crash, a power cut or a full disk while saving no longer ruins your save. If the game
-  cannot save, your previous save stays as it was.
-- Windows: the game now starts from a folder with accented or other non-English letters in
-  its path. It used to close without a message.
-- Windows and Linux: if the game has to stop because of an error, it now shows what went
-  wrong.
-- Windows and Linux: the game no longer goes into slow motion on a screen that runs below
-  60 Hz. It now keeps its full speed and shows fewer pictures.
+- Android: missing characters and scenery in the main game on some Adreno graphics chips.
+- Windows and Linux: slow motion on screens below 60 Hz.
+- Windows: the game did not start from folders with accented letters.
+- A crash or a full disk while saving no longer ruins your save.
+- Symphony of the Night: movies now follow the 4:3 setting.
+- Windows and Linux: a fatal error now shows a message.
 
 ## [1.03] - 2026-12-23
 

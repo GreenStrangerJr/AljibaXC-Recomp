@@ -1671,3 +1671,15 @@ drawn one frame later. User, Windows, EU, 2026-12-24: the text shows and the fun
 - 2026-12-24, the reporter's screenshot with the unrolled loop: Richter's whip trail (green), rain, ground and HUD are drawn, Richter is not. So the
   game runs him and unskinned effects arrive. Left, read in the code: the lit colour (its alpha comes only from the lighting blocks), the alpha
   test above 127, depth, culling. Not the GPU vertex decode: off unless ALJIBAXC_GPU_DECODE=1. Driver version unknown, no log yet.
+- 2026-12-25, the graphics test on the phone (8 variants of the lit or skinned draws, 1.03): no lighting, no alpha test, plain triangles without
+  culling change nothing; without the depth test everything is there, unsorted. The missing part is not only characters: trees, mist, bushes and
+  rain too. What is drawn first at a pixel stays, all later nearer draws fail GREATER.
+- The game draws all its 3D with a reversed depth range (viewport z 65535..-1, eight dumps, every 3D draw), so minDepth 1 and maxDepth 0, and we enable
+  depthClamp. A driver that clamps with minDepth as the lower bound gives every pixel depth 1: the first draw passes against the cleared 0,
+  the rest fail. Same symptom and explanation, Adreno 650 driver 512.502: github.com/YuutaTsubasa/Free-Riders-Recompiled/pull/351 (clips instead
+  of clamping on Qualcomm; a newer driver on an Adreno 740 is fine). Fits all 8 results; not proven on the 630 until a fix is tried there. No log yet.
+- Fix that keeps the clamp: a normal range (minDepth <= maxDepth) with the transform's z row negated, also in the blended-frame replay.
+  Written 2026-12-25 (vulkan_renderer.cpp, depth_flip): on for vendor 0x5143 (Qualcomm), ALJIBAXC_DEPTH_FLIP=0/1 forces it, log line
+  "[render] reversed depth ranges flipped". Float model, 300,000 points: depths differ by at most 9e-8, no order changed, and a clamp with the
+  suspected fault no longer changes any. Looks right on the user's own devices (2026-12-25), which never had the bug, and it fixes the 630.
+  The unrolled light loop (5ffa03b) had no part in it: the shader is 1.03's again.

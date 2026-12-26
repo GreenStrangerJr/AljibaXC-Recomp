@@ -7,6 +7,7 @@
 #include "vulkan_renderer.hpp"
 
 #include "alpha_test.hpp"
+#include "graphics_test.hpp"
 #include "frame_interpolation.hpp"
 #include "frame_pacing.hpp"
 #include "replacement_textures.hpp"
@@ -1324,6 +1325,15 @@ struct VulkanRenderer::Impl {
     std::optional<settings::GpuCompat> gpu_compat_activation;
     bool robust_buffers{}; // the device was made with robust buffer access
     bool depth_clamp{};    // AljibaXC: depth clamped instead of clipped at near/far
+    // AljibaXC: a reversed depth range (minDepth > maxDepth) is handed to the driver the normal way round,
+    // with the draw's z reversed to match: the same depths. The game draws all its 3D reversed, and on an
+    // Adreno 630 only what was drawn first at a pixel stayed (GitHub issue 9); the likely cause is its
+    // driver clamping depth wrongly with such a range. On for Qualcomm; ALJIBAXC_DEPTH_FLIP=0/1 forces it.
+    bool depth_flip{};
+    // z in [-w, w] becomes -z, so the shader's (z + w) / 2 becomes 1 - depth.
+    static void reverse_z(std::array<float, 16> &transform) {
+        for (const std::size_t i : {2u, 6u, 10u, 14u}) transform[i] = -transform[i];
+    }
     std::string gpu_compat_reason;
     // What turning it on while the device runs changes; robust buffer
     // access, a device feature, stays as the device was made.
@@ -1503,6 +1513,7 @@ struct VulkanRenderer::Impl {
         VkRect2D scissor{};
         std::array<float, 4> blend{};
         PushConstants push{};
+        bool z_reversed{}; // AljibaXC: push.transform went through reverse_z (see depth_flip)
     };
     DrawState recorded{};
     bool state_known{};
@@ -2501,6 +2512,15 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     if (supported_features.depthClamp == VK_TRUE) enabled_features.depthClamp = VK_TRUE;
     impl.depth_clamp = enabled_features.depthClamp == VK_TRUE;
     std::cout << "[render] depth clamp " << (impl.depth_clamp ? "on" : "off (the device lacks it)") << "\n";
+    {
+        VkPhysicalDeviceProperties device{};
+        vkGetPhysicalDeviceProperties(impl.physical_device, &device);
+        const char *forced = std::getenv("ALJIBAXC_DEPTH_FLIP");
+        const bool set = forced != nullptr && (forced[0] == '0' || forced[0] == '1');
+        impl.depth_flip = set ? forced[0] == '1' : device.vendorID == 0x5143u;   // Qualcomm
+        std::cout << "[render] reversed depth ranges flipped: " << (impl.depth_flip ? "yes" : "no")
+                  << (set ? " (ALJIBAXC_DEPTH_FLIP)" : "") << "\n";
+    }
     std::cout << "[render] robust buffer access " << (impl.robust_buffers ? "on" : "off") << "\n";
     VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     device_info.pEnabledFeatures = &enabled_features;
@@ -6868,7 +6888,8 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
     static const bool no_material_color = std::getenv("ALJIBAXC_NO_MATERIAL_COLOR") != nullptr;
     static const bool no_lighting = std::getenv("ALJIBAXC_NO_LIGHTING") != nullptr;
     static const bool no_fog = no_lighting || std::getenv("ALJIBAXC_NO_FOG") != nullptr;
-    const bool lit = call.lighting_enabled && !no_lighting && !call.through && !call.clear_mode;
+    const graphics_test::Changes test = graphics_test::changes_for(call);   // AljibaXC: nothing unless the graphics test runs
+    const bool lit = call.lighting_enabled && !no_lighting && !call.through && !call.clear_mode && !test.unlit;
     const bool use_material_color = !no_material_color && !call.has_vertex_color && !call.lighting_enabled;
     // Replay and raw decoding keep their original pipelines until separately
     // covered. For CPU vertices, check alpha as they are already converted.
@@ -6883,6 +6904,7 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
         out.u = vertex.texcoord[0];
         out.v = vertex.texcoord[1];
         out.color = use_material_color ? call.material_color : vertex.color;
+        if (test.flat_color) out.color = 0xFFFF00FFu;   // magenta
         if ((out.color >> 24u) != 255u) vertices_opaque = false;
         out.nx = vertex.normal[0];
         out.ny = vertex.normal[1];
@@ -6927,7 +6949,7 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
     static const bool legacy_vertices = std::getenv("ALJIBAXC_NO_DIRECT_VERTICES") != nullptr;
     static const bool check_direct = std::getenv("ALJIBAXC_CHECK_DIRECT_VERTICES") != nullptr;
     const bool direct = raw ||
-        !legacy_vertices && !perf::alternate_off(perf::NewPath::Direct) && !call.through &&
+        !legacy_vertices && !test.expanded && !perf::alternate_off(perf::NewPath::Direct) && !call.through &&
             (call.primitive == PrimitiveType::Triangles || call.primitive == PrimitiveType::TriangleStrip ||
                 call.primitive == PrimitiveType::TriangleFan) &&
             !trace && !trace3d && !trace_sprites;
@@ -7404,7 +7426,8 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
         const settings::Settings &config = settings::current();
         const std::uint32_t cache_flags = (config.sharp_all ? 1u : 0u) | (config.sharp_3d ? 2u : 0u) |
             (config.ui_textures != settings::UiTextures::Off ? 4u : 0u) | (impl.ui_scale() >= 2u ? 8u : 0u) |
-            (premultiplied_textures() ? 16u : 0u) | (impl.coarse_effects ? 32u : 0u) | (impl.opaque_draws ? 64u : 0u);
+            (premultiplied_textures() ? 16u : 0u) | (impl.coarse_effects ? 32u : 0u) | (impl.opaque_draws ? 64u : 0u) |
+            (graphics_test::current() << 8u) | (test.unlit || test.no_depth || test.no_alpha ? 128u : 0u);
         const VkDescriptorSet want_texture = textured ? resolved.texture : impl.white_texture.descriptor;
         const bool want_opaque = textured ? resolved.texture_opaque : impl.white_texture.opaque;
         const std::uint8_t want_edges = textured ? resolved.edges : 0u;
@@ -7507,6 +7530,12 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
 
     PipelineKey key{};
     PushConstants push{};
+    // AljibaXC: see depth_flip. The viewport below swaps its depths under the same condition.
+    const auto depth_at = [&call](float side) {
+        return std::clamp((call.viewport.z_offset + side * call.viewport.z_scale) / 65535.0f, 0.0f, 1.0f);
+    };
+    const bool z_reversed = impl.depth_flip && !call.through && call.viewport.x_scale != 0.0f &&
+        call.viewport.y_scale != 0.0f && call.viewport.z_scale != 0.0f && depth_at(-1.0f) > depth_at(1.0f);
     bool texture_opaque = impl.white_texture.opaque;
     VkDescriptorSet texture_descriptor = impl.white_texture.descriptor;
     const bool color_test_discards = call.color_test.enabled && call.color_test.function != 1u && !call.clear_mode;
@@ -7591,6 +7620,7 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
     if (no_depth && !call.clear_mode) key.depth_test = false;
     const auto view_world = multiply(call.view, call.world);
     push.transform = multiply(call.projection, view_world);
+    if (z_reversed) Impl::reverse_z(push.transform);
     // AljibaXC: identity for through draws, as ge.vert expects: its translation is
     // added to their pixel positions (2D sprite motion in interpolation replays).
     if (call.through) push.transform = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
@@ -7716,6 +7746,15 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
     }
 
     }   // B2: not the cached values
+    // AljibaXC: the graphics test (graphics_test.hpp); the same again on cached values changes nothing.
+    if (test.no_depth) key.depth_test = false;
+    if (test.no_cull) key.cull = false;
+    if (test.no_alpha) key.alpha_test = false;
+    if (test.flat_z) push.transform[2] = push.transform[6] = push.transform[10] = push.transform[14] = 0.0f;
+    if (test.flat_color) {
+        key.blend = false;
+        push.texture_params[0] = 0.0f;
+    }
     if (cacheable && !hit) {
         sc.key = key;
         sc.push = push;
@@ -7745,6 +7784,9 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
     const std::size_t variant = vertices_opaque ? 1u : 0u;   // B2: the key differs only by this
     const bool entry_ok = cacheable && (hit || filled);
     VkPipeline pipeline = use_cache && sc.have_pipeline[variant] ? sc.pipeline[variant] : impl.pipeline_for(key);
+    if (graphics_test::enabled())
+        graphics_test::note_draw(call, {.transform = &push.transform, .lit = lit, .depth_test = key.depth_test, .cull = key.cull,
+                                           .alpha_test = key.alpha_test, .blend = key.blend, .pipeline = pipeline != VK_NULL_HANDLE});
     if (pipeline == VK_NULL_HANDLE) return;
     if (entry_ok) {
         if (hit && check_state_cache && sc.have_pipeline[variant] && sc.pipeline[variant] != pipeline)
@@ -7840,8 +7882,9 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
             // The shader hands over device z in [0, 1]; this undoes that halving
             // and applies the GE's z scale/offset, reproducing a reversed range
             // when the guest set one with sceGuDepthRange(65535, 0).
-            vk_viewport.minDepth = std::clamp((vp.z_offset - vp.z_scale) / 65535.0f, 0.0f, 1.0f);
-            vk_viewport.maxDepth = std::clamp((vp.z_offset + vp.z_scale) / 65535.0f, 0.0f, 1.0f);
+            vk_viewport.minDepth = depth_at(-1.0f);
+            vk_viewport.maxDepth = depth_at(1.0f);
+            if (z_reversed) std::swap(vk_viewport.minDepth, vk_viewport.maxDepth);   // AljibaXC: see depth_flip
         }
     }
 
@@ -7894,7 +7937,7 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
     const std::array<std::uint32_t, 3> lighting_offsets{impl.environment_offset, impl.object_offset, impl.raw_offset};
     if (merge) {
         const Impl::DrawState state{
-            pipeline, texture_descriptor, lighting_offsets, vk_viewport, vk_scissor, blend_constants, push};
+            pipeline, texture_descriptor, lighting_offsets, vk_viewport, vk_scissor, blend_constants, push, z_reversed};
         if (!direct) {
             impl.flush_group();
             impl.record_state(state);
@@ -7982,7 +8025,7 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
     }
     if (impl.interpolating) {
         const Impl::DrawState state{
-            pipeline, texture_descriptor, lighting_offsets, vk_viewport, vk_scissor, blend_constants, push};
+            pipeline, texture_descriptor, lighting_offsets, vk_viewport, vk_scissor, blend_constants, push, z_reversed};
         impl.record_draw_for_replay(call, lit, skinned_first, state, vertex_start,
             direct ? impl.vertex_buffer : VK_NULL_HANDLE, index_start, draw_count, drawn_vertices, false, raw);
     }
@@ -9270,6 +9313,7 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             const interpolation::Matrix eye = follow != nullptr
                 ? interpolation::multiply(interpolation::rigid_at(*follow, t), base) : base;
             state.push.transform = interpolation::multiply(from.projection, eye);
+            if (state.z_reversed) reverse_z(state.push.transform);
             state.push.view_z = {eye[2], eye[6], eye[10], eye[14]};
             transform_valid = false;
             view_pair = projection_pair = world_pair = Pair{};
@@ -9310,6 +9354,7 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                 transform_valid = true;
             }
             state.push.transform = transform;
+            if (state.z_reversed) reverse_z(state.push.transform);
             state.push.view_z = {view_world[2], view_world[6], view_world[10], view_world[14]};
             // AljibaXC: motion carried in the vertices. Layers and particles the game
             // positions itself (identity world matrix, vertices rewritten each
@@ -9325,6 +9370,7 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                     interpolation::Matrix moved = view_world;          // view_world times a translation
                     for (int r = 0; r < 4; ++r) moved[12 + r] += moved[r] * dx + moved[4 + r] * dy + moved[8 + r] * dz;
                     state.push.transform = interpolation::multiply(projection, moved);
+                    if (state.z_reversed) reverse_z(state.push.transform);
                     state.push.view_z = {moved[2], moved[6], moved[10], moved[14]};
                 }
             }
@@ -9628,6 +9674,7 @@ bool VulkanRenderer::present(
     if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
     Impl &impl = *impl_;
     if (!impl.ready) return false;
+    graphics_test::frame();   // AljibaXC: off in every normal build
     if (!impl.recording) begin_frame();
     impl.end_pass();
 

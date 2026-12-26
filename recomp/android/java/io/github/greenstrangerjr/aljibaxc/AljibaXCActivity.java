@@ -15,7 +15,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.database.Cursor;
+import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Typeface;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
@@ -39,6 +41,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.RelativeLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -139,6 +142,38 @@ public class AljibaXCActivity extends SDLActivity {
             @Override
             public void run() {
                 TouchControls.configure(mode, vibration, size, preview);
+            }
+        });
+    }
+
+    private static TextView sTestLabel;
+
+    /**
+     * AljibaXC: the graphics test's label (graphics_test.cpp, only in a build made for it), from
+     * the host's thread: at the top centre, drawn by Android over the game. Touches pass through.
+     */
+    public static void setTestLabel(final String text) {
+        if (mSingleton == null) return;
+        mSingleton.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (mSingleton == null || mLayout == null) return;
+                if (sTestLabel == null || sTestLabel.getParent() != mLayout) {
+                    TextView label = new TextView(mSingleton);
+                    label.setTextColor(Color.WHITE);
+                    label.setBackgroundColor(Color.BLACK);
+                    label.setTypeface(Typeface.DEFAULT_BOLD);
+                    label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+                    int pad = Math.round(8 * mSingleton.getResources().getDisplayMetrics().density);
+                    label.setPadding(2 * pad, pad, 2 * pad, pad);
+                    RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    params.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+                    params.addRule(RelativeLayout.CENTER_HORIZONTAL);
+                    mLayout.addView(label, params);
+                    sTestLabel = label;
+                }
+                sTestLabel.setText(text);
             }
         });
     }

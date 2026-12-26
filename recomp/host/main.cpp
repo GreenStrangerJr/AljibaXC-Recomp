@@ -31,6 +31,7 @@
 #include "gpu_raster.hpp"
 #ifdef ALJIBAXC_YAKUMO_RENDERER
 #include "yakumo_video.hpp"
+#include "core/gpu/graphics_test.hpp"
 #include "core/gpu/ge_state.hpp"   // geometry_reuse_next_frame (ALJIBAXC_GE_REUSE_STATS)
 #include "menu.hpp"
 #include "saves.hpp"
@@ -1490,7 +1491,11 @@ static int run_host(int argc, char **argv) {
         if (is_boot)
             kernel().add_vblank_hook([&rt] {
                 static std::uint32_t last_hp = 0; static unsigned steady = 0, drops = 0, counting = 0;
-                if (!settings().infinite_health) { drops = counting = 0; return; }
+                bool endless = settings().infinite_health != 0;
+#ifdef ALJIBAXC_YAKUMO_RENDERER
+                endless |= aljibaxc::core::gpu::graphics_test::enabled();      // the player watches, not plays
+#endif
+                if (!endless) { drops = counting = 0; return; }
                 auto &m = rt.memory();
                 const std::uint32_t status = m.load32(kStatusPtr);
                 if (!m.contains(status + 0x138u, 8)) return;
