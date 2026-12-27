@@ -1,7 +1,7 @@
 # Supporting other releases (regions)
 
-Analysis of 2026-11-29 of the five disc images in `D:\Dev\cdxcversions`. It was read-only:
-the results are in `D:\Dev\cdxcversions\analysis`, which is private and not in the repo.
+Analysis of 2026-11-29 of five disc images. It was read-only; the disc images and the raw
+results are not in the repository.
 The scripts are in `tools/region/`.
 
 The tables and numbers below come from the scan. Statements marked *(unverified)* are

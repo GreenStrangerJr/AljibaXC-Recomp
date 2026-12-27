@@ -17,7 +17,7 @@
   the licenses, the empty game and saves folders and SOURCE.txt, and then:
     - refuses any file named or shaped like game data (disc images, PSP
       executables, BOOT.BIN, PARAM.SFO, saves...) or holding this machine's
-      user folder, account name or git e-mail address;
+      user folder, account name or git e-mail address, or a local folder's path;
     - packs the zip, unpacks it again and repeats the check on what came out;
     - writes SHA256SUMS.txt and copies the release notes next to the zip.
   The version comes from VERSION; the checkout must have no uncommitted changes.
@@ -83,6 +83,7 @@ if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
 New-Item -ItemType Directory -Force $stage, (Join-Path $stage "game"), (Join-Path $stage "saves"), (Join-Path $stage "licenses\third-party") | Out-Null
 Copy-Item $exe $stage
 Get-ChildItem (Join-Path $dist "*.dll") | Copy-Item -Destination $stage
+Get-ChildItem (Join-Path $stage "*.dll") | ForEach-Object { Remove-VcpkgBuildPath $_.FullName }
 Copy-Item (Join-Path $dist "README.txt") $stage
 Copy-Item (Join-Path $Root "recomplauncher.json") $stage          # for RecompLauncher
 Set-Content -Path (Join-Path $stage "game\PUT YOUR ISO HERE.txt") -Value "Put your disc image (.iso) of Castlevania: The Dracula X Chronicles ($releaseText) in this folder. Any file name works."

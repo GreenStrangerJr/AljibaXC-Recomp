@@ -431,6 +431,7 @@ foreach ($n in $needed) {
 foreach ($so in Get-ChildItem $lib -Filter *.so) {
     & $strip.FullName --strip-unneeded $so.FullName
     Check "llvm-strip $($so.Name)"
+    Remove-VcpkgBuildPath $so.FullName                            # also a cached library built in another folder
     Remove-BuildPath $so.FullName "$Root" $env:USERPROFILE
 }
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem

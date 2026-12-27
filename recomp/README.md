@@ -564,8 +564,8 @@ Status:
    its callers or the math helpers func_00011FC0/11D34/11D6C).
    Test environment: the local test disc is a 42 MB cut-down image (boot,
    opening, title only); every stage load fails and the game retries
-   sceIoOpenAsync forever ("NOW LOADING"), so in-game issues must be traced on
-   the user's machine. A runtime interpreter comparison does not work:
+   sceIoOpenAsync forever ("NOW LOADING"), so in-game issues must be traced with
+   a full disc image. A runtime interpreter comparison does not work:
    unregister_functions drops dispatcher entries only, while generated code
    calls generated code directly; excluding ranges would need a code
    generator option. PSPRECOMP_HLE_HISTOGRAM_ALL=1 prints every import count.

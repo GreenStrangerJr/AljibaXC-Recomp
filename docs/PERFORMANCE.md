@@ -27,7 +27,7 @@ phones. Compare cost per frame and power at a capped rate.
 
 | Date | Device | Workload | Result | Notes |
 |---|---|---|---|---|
-| 2026-11-26 | Steam Deck (RADV VANGOGH, Mesa 26.2-devel), Desktop Mode, Wayland, system Vulkan loader; package from d0a05bd | ~1 min of a stage, played (not a replay), 60 fps | 2X + ORIGINAL: 117-120 of 120 vblanks shown, idle 4-9 ms. 4X + ADJUSTED: 58-119 shown, present 6-8 ms, idle 0. CSV 4X + ORIGINAL (87 s): frame mean 16.68, p95 17.56, p99 19.56 ms; GPU mean 2.99, p99 5.21; CPU mean 9.12, p95 17.33; guest p95 11.85, p99 18.62 | GPU is not the limit at 4X. The 4X + ADJUSTED CSV (52 s) was mostly outside the stage (median 8 draws), not comparable. Next: dracula.rec replay at 4X, ORIGINAL vs ADJUSTED, real time |
+| 2026-11-26 | Linux handheld, Wayland, system Vulkan loader; package from d0a05bd | ~1 min of a stage, played (not a replay), 60 fps | 2X + ORIGINAL: 117-120 of 120 vblanks shown, idle 4-9 ms. 4X + ADJUSTED: 58-119 shown, present 6-8 ms, idle 0. CSV 4X + ORIGINAL (87 s): frame mean 16.68, p95 17.56, p99 19.56 ms; GPU mean 2.99, p99 5.21; CPU mean 9.12, p95 17.33; guest p95 11.85, p99 18.62 | GPU is not the limit at 4X. The 4X + ADJUSTED CSV (52 s) was mostly outside the stage (median 8 draws), not comparable. Next: dracula.rec replay at 4X, ORIGINAL vs ADJUSTED, real time |
 | 2026-11-22 | cloud x86 (2 cores), llvmpipe | dracula.rec replay, 60 fps, --fast | game code ~2-9 ms/frame, list translation ~0.1-2.6 ms | CPU-side only; not representative of any device |
 | pending | fast handheld vs PPSSPP | same scene, 30 fps, 2x | - | steps given to the user 2026-11-22 |
 | pending | mid-range and slow phone | same scene | - | - |
@@ -302,7 +302,7 @@ roughly double GE list time (11-12 ms per present against 5-6 in `clean`) and th
   busy time. It cannot show whether the GPU would limit 60 new frames/s once the CPU is faster. Open question; `perf-res1`
   (gpu_ms at 480x272) would show whether it is resolution-bound work.
 
-## Android, 2020 high-end chip handheld (Snapdragon 865, Adreno 650), 1.01 against 1.03 (2026-12-23, measured)
+## Android, handheld with an older high-end chip, 1.01 against 1.03 (2026-12-23, measured)
 
 EU, 960x544, 60 fps mode, release APKs, same performance and fan settings, one played run each (not a replay). `[perf]` and `[gpu] status`
 lines, ~2 s windows. Work = game + GE lists + present, ms per vblank (16.7 available), median (highest window).
@@ -323,7 +323,7 @@ GE lists 2.68 us/draw median; work ~14 ms per vblank, idle 1-2.5 ms. The 2026-12
 Not comparable enough to call a gain: earlier runs of that code gave 41-43. About 38.7 ms of work per game frame (14.2 ms x 60 / 22 game frames/s)
 against 33.3. The phone stayed cool (battery 27.6 C after the run).
 
-## Symphony of the Night: the wait for each frame (2026-12-23, Linux PC and a fast Android handheld, measured)
+## Symphony of the Night: the wait for each frame (2026-12-23, Linux and Android, measured)
 
 Its main loop waited for each vblank with `sceKernelDelayThread(1)` over and over, and a second thread napped 100 us for ever. The host took
 both literally: ~16,000 waits a vblank (the main game in Stage 0: ~6), and on the real-time clock waits under 250 us are spun, not slept.
@@ -335,10 +335,10 @@ Fix: `Kernel::nap` (kernel.cpp), on for Symphony only; `ALJIBAXC_NAPS=0` is the 
 | Main thread, share of a core over 20 s | 33 % | 9 % |
 | `[perf]` game, ms per frame | 2.9 | 0.3 |
 
-One run each, two runs side by side on a busy PC: the size of the difference is far above the noise, the exact figures are not. ~12 ms of
+One run each, two runs side by side: the size of the difference is far above the noise, the exact figures are not. ~12 ms of
 each frame here is the software GPU, which the thread sleeps through; before the fix it was busy for nearly all the rest. Not run on Windows.
 
-| Android handheld (Adreno 830), EU, prologue, Richter standing by the stairs, 2 x 60 s each | 1.03 | fix |
+| Fast Android handheld, EU, prologue, Richter standing by the stairs, 2 x 60 s each | 1.03 | fix |
 |---|---|---|
 | CPU of the whole app, cores | 0.99 / 0.99 | 0.12 / 0.12 |
 | Main thread, share of a core | 98.6 / 98.5 % | 11.2 / 11.2 % |

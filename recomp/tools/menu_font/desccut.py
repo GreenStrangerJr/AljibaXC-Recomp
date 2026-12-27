@@ -101,6 +101,6 @@ def med(v):
     return next(g for g in v if g['core']==m)
 if __name__=='__main__':
     for l in LINES:
-        gl,gap,space,ink,lines=cut(l,'/home/claude/menu/L')
+        gl,gap,space,ink,lines=cut(l,'menu/L')
         need=set(EDIT[l][1])-set(gl)-{' '}
         print(l,'gap',gap,'space',space,'ink',ink,'missing',need,[x['base'] for x in lines])

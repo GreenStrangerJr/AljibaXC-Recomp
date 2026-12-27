@@ -10,8 +10,8 @@ the same rules as recomp/release/release_common.ps1 (Windows, Android).
 `check` refuses any file named like game data or player files (disc images, PSP
 executables, BOOT.BIN, PARAM.SFO, saves, settings, captures), shaped like it by
 content (a MIPS ELF, a PBP, an encrypted PSP module, a PARAM.SFO, an ISO 9660 or
-CSO image), or holding this machine's home folder, user name or git e-mail
-address (as UTF-8 or UTF-16). It prints what it refused and exits 1.
+CSO image), or holding this machine's home folder, project folder, user name or git e-mail
+address (as UTF-8 or UTF-16), or a program that names a local folder. It prints what it refused and exits 1.
 """
 
 import hashlib
@@ -26,6 +26,15 @@ BAD_NAMES = re.compile(
     r"|(^|/)(settings\.ini|aljibaxc\.log)$", re.IGNORECASE)
 
 
+# A path with a drive letter in a program or library (not the Windows folder), or a
+# Windows drive mounted in WSL.
+LOCAL_PATH = re.compile(
+    rb"[A-Za-z]:(?:/(?!/)|\\+)(?!(?i:windows)[\\/]|build//)[A-Za-z0-9_. ()-]{2,}[\\/]+[A-Za-z0-9_. ()-]{2,}"
+    rb"|(?<![A-Za-z0-9_./-])/mnt/[a-z]/[A-Za-z0-9_. -]{2,}"
+    rb"|[A-Za-z]\x00:\x00(?:/\x00(?!/)|(?:\\\x00)+)(?!(?i:w\x00i\x00n\x00d\x00o\x00w\x00s\x00)[\\/]|b\x00u\x00i\x00l\x00d\x00/\x00/)"
+    rb"(?:[A-Za-z0-9_. ()-]\x00){2,}(?:[\\/]\x00)+(?:[A-Za-z0-9_. ()-]\x00){2,}")
+
+
 def private_needles():
     texts = set()
     user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
@@ -34,6 +43,8 @@ def private_needles():
         texts.update({f"/home/{user}/", f"\\Users\\{user}\\", f"/Users/{user}/", f"/mnt/c/Users/{user}/"})
     if home and home not in ("/", "/root"):
         texts.add(home.rstrip("/") + "/")
+    # This project's folder.
+    texts.add(os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/")
     try:
         mail = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True).stdout.strip()
         if mail:
@@ -89,7 +100,12 @@ def check(folder):
                 continue
             label = find_any(path, needles) if needles else None
             if label:
-                problems.append(f"{rel}: contains {label} (the build machine's home folder or account)")
+                problems.append(f"{rel}: contains {label} (the build machine's folders or account)")
+                continue
+            if head[:4] == b"\x7fELF" or head[:2] == b"MZ":
+                with open(path, "rb") as f:
+                    if LOCAL_PATH.search(f.read()):
+                        problems.append(f"{rel}: names a local folder")
     if problems:
         print("the package was refused:\n  " + "\n  ".join(problems), file=sys.stderr)
         return 1

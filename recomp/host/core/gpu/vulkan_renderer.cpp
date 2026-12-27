@@ -2277,7 +2277,7 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     // the minutes (the display and the PSP's 59.94 Hz drift apart) and every
     // present waited up to a whole frame (a fast handheld lagged after a while).
     // Mailbox shows the newest frame and never blocks; FIFO stays the fallback.
-    // Windows too: in a window on a 50 Hz display FIFO ran the game in slow motion (NVIDIA).
+    // Windows too: in a window on a 50 Hz display FIFO ran the game in slow motion with some drivers.
     // The image came at once and the wait was in the frame fences, where the limit on
     // the image wait (submit_and_present) does not help. Linux keeps FIFO with that limit.
     if (impl.requested_present == settings::PresentMode::Fifo) impl.requested_present = settings::PresentMode::Mailbox;

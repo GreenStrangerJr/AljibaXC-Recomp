@@ -18,7 +18,7 @@ def pair_gaps(lang, base='L'):
     return gaps
 if __name__=='__main__':
     import sys
-    g=pair_gaps(sys.argv[1] if len(sys.argv)>1 else 'en', '/home/claude/menu/L')
+    g=pair_gaps(sys.argv[1] if len(sys.argv)>1 else 'en', 'menu/L')
     allv=[x for v in g.values() for x in v]
     print('median gap',np.median(allv), collections.Counter(allv).most_common(8))
     for p in ['LA','AY','RA','GA','AM','ME','PL','IS','SP','ES','ST','TS','UL','LT','FA','AU','2D','DI','EF','OR','TO','RE']:

@@ -77,6 +77,9 @@ function Get-PrivateNeedles() {
         $texts.Add("\Users\$($env:USERNAME.ToLower())\"); $texts.Add("\USERS\$($env:USERNAME.ToUpper())\")
     }
     if ($env:USERPROFILE) { $texts.Add($env:USERPROFILE) }
+    # This project's folder, in both spellings.
+    $project = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path.TrimEnd('\')
+    $texts.Add($project); $texts.Add($project.Replace('\', '/'))
     $mail = git config user.email 2>$null
     if ($mail) { $texts.Add($mail.Trim()) }
     $needles = New-Object System.Collections.Generic.List[object]
@@ -86,6 +89,33 @@ function Get-PrivateNeedles() {
         $needles.Add([System.Text.Encoding]::Unicode.GetBytes($t)); $labels.Add("'$t' (UTF-16)")
     }
     return @{ Needles = [byte[][]]$needles.ToArray(); Labels = $labels.ToArray() }
+}
+
+# A path with a drive letter inside a program or library. Not counted: the Windows
+# folder, web addresses, the neutral text below (-libpath:/build//...), and the build folder in Microsoft's own runtime DLLs (D:\a\_work\...).
+$script:LocalPathPattern = [regex]'(?<=[A-Za-z]):(?:/(?!/)|\\+)(?![Ww][Ii][Nn][Dd][Oo][Ww][Ss][\\/]|a[\\/]+_work[\\/]|build//)[A-Za-z0-9_. ()-]{2,}[\\/]+[A-Za-z0-9_. ()-]{2,}'
+$script:Latin1 = [Text.Encoding]::GetEncoding(28591)                # one byte, one character, both ways
+
+# vcpkg's libraries keep the folder they were built in (source names in messages,
+# FFmpeg's configure line, the name of the PDB): everything before "vcpkg" in such a
+# path becomes neutral text of the same length, so nothing in the file moves.
+function Remove-VcpkgBuildPath([string]$File) {
+    $text = $script:Latin1.GetString([IO.File]::ReadAllBytes($File))
+    $new = [regex]::Replace($text, '[A-Za-z]:[\\/][^\x00-\x1f:"''<>|?*]{0,200}?(?=(?<=[\\/])vcpkg(_installed)?[\\/])', {
+        param($m) ("/build" + "/" * $m.Length).Substring(0, $m.Length)
+    })
+    # The same as UTF-16 (FFmpeg's assertion messages on Windows).
+    $new = [regex]::Replace($new, '[A-Za-z]\x00:\x00[\\/]\x00(?:[^\x00-\x1f:"''<>|?*]\x00){0,200}?(?=(?<=[\\/]\x00)v\x00c\x00p\x00k\x00g\x00)', {
+        param($m) $n = $m.Length / 2; (("/build" + "/" * $n).Substring(0, $n).ToCharArray() -join "`0") + "`0"
+    })
+    if ($new -cne $text) { [IO.File]::WriteAllBytes($File, $script:Latin1.GetBytes($new)) }
+}
+
+# True when a program or library names a local folder, as text or UTF-16.
+function Test-LocalPath([string]$File) {
+    $text = $script:Latin1.GetString([IO.File]::ReadAllBytes($File))
+    if ($script:LocalPathPattern.IsMatch($text)) { return $true }
+    return [regex]::IsMatch($text, '(?<=[A-Za-z]\x00):\x00(?:/\x00(?!/)|(?:\\\x00)+)(?!(?i:w\x00i\x00n\x00d\x00o\x00w\x00s\x00)[\\/])(?:[A-Za-z0-9_. ()-]\x00){2,}(?:[\\/]\x00)+(?:[A-Za-z0-9_. ()-]\x00){2,}')
 }
 
 # Refuses a folder (an unpacked package) holding anything named or shaped like
@@ -110,8 +140,9 @@ function Assert-NoGameData([string]$Dir) {
         if ($h.Length -ge 0x8006 -and $ascii.GetString($h, 0x8001, 5) -eq "CD001") { $problems.Add("$rel`: a disc image (ISO 9660)"); continue }
         if ($private.Needles.Length) {
             $k = [AljibaXCReleaseScan]::FindAny($f.FullName, $private.Needles)
-            if ($k -ge 0) { $problems.Add("$rel`: contains $($private.Labels[$k]) (the build machine's user folder or account)") }
+            if ($k -ge 0) { $problems.Add("$rel`: contains $($private.Labels[$k]) (the build machine's folders or account)"); continue }
         }
+        if ($f.Extension -in ".exe", ".dll", ".so" -and (Test-LocalPath $f.FullName)) { $problems.Add("$rel`: names a local folder (X:\...)") }
     }
     if ($problems.Count) { throw "the package was refused:`n  " + ($problems -join "`n  ") }
     return $files.Count

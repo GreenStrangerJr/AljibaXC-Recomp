@@ -26,7 +26,6 @@ for l in order:
     lines.append('    {{'+', '.join(f'"{sesc(t)}"' for t in n)+'}, {'+', '.join(f'"{sesc(t)}"' for t in s)+'}},  // '+l)
 lines.append('};')
 p=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','host','native_menu_glyphs.inc')
-if not os.path.exists(p): p='/home/claude/w/aljibaxc/recomp/host/native_menu_glyphs.inc'
 txt=open(p).read()
 i=txt.find('\n// The save messages'); txt=txt if i<0 else txt[:i]
 open(p,'w').write(txt.rstrip('\n')+'\n'+'\n'.join(lines)+'\n')

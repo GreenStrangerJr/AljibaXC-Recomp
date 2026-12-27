@@ -71,16 +71,16 @@ The WSL clone pulls from the local repository, so a local commit is enough to
 build a Linux package for testing.
 
 Test builds go to a builds folder with `android`, `linux` and `windows` inside
-(here `D:\Dev\AljibaXC\builds`, outside the repository). With
+(`<BUILDS_DIR>`, any folder outside the repository). With
 `ALJIBAXC_BUILDS_DIR` set to it (a Windows user variable, and in WSL
-`/mnt/d/Dev/AljibaXC/builds`), each package is also copied there, named
+its `/mnt/...` path), each package is also copied there, named
 with the commit (`-dirty` after it when built with uncommitted changes), with
 its `.sha256`: `release_windows.ps1` → `windows\`, `build_android.ps1` (every
-APK, `-Release` or not) → `android\`, `release_linux.sh` → `linux/`. Send both to the device (LocalSend into
-`~/Desktop/dev` on the Steam Deck) and run `recomp/linux/unpack_build.sh` there
+APK, `-Release` or not) → `android\`, `release_linux.sh` → `linux/`. Send both to a folder on the
+device and run `recomp/linux/unpack_build.sh` from that folder
 (sent once): it checks the newest build, unpacks it into a folder of its own,
-links in `~/Desktop/dev/game.iso`, copies the saves of the previous build (or
-`~/Desktop/dev/saves/PSP`) and starts it with its output in `run.txt`.
+links in the folder's `game.iso`, copies the saves of the previous build (or
+its `saves/PSP`) and starts it with its output in `run.txt`.
 
 ## What the scripts check
 
@@ -105,7 +105,10 @@ Both scripts then refuse the package if any file
 - looks like it by content: a MIPS ELF (a PSP executable), a PBP, an
   encrypted PSP module, a PARAM.SFO, a disc image (ISO 9660 or CSO);
 - contains this machine's user folder (`\Users\<you>\`), account name or git
-  e-mail address, as text or UTF-16.
+  e-mail address, as text or UTF-16;
+- is a program or library that names a local folder (this project's, or any other
+  `X:\folder\...` path). `release_windows.ps1` and `build_android.ps1` first replace
+  the build folders that FFmpeg, SDL3 and the Vulkan loader keep with neutral text.
 
 The Windows zip is unpacked again and checked a second time; the APK is
 unpacked and checked, and its signature verified. `SHA256SUMS.txt` lists the

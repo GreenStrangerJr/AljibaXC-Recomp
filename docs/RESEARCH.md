@@ -624,8 +624,8 @@ real frames stayed pixel-identical, its nodes were what the next real frame drew
 99.5-100%, the judder meter's even share rose (Stage 1 84% -> 93%, the Hydra's head
 57% -> 97%). It must not run during area loads (crashed) or menus; system calls in it:
 interrupts on/off and sound queries are safe, sound settings and the power tick can
-be skipped, anything else spoils it. Cost: 1.2-2.3 ms on Claude's side, 3.7-4.9 ms on
-the user's PC, too much there. Removed (DECISIONS.md).
+be skipped, anything else spoils it. Cost: 1.2-2.3 ms on one machine, 3.7-4.9 ms on
+another, too much there. Removed (DECISIONS.md).
 
 ## 2026-12 Host performance (Claude-side profile)
 
@@ -1336,7 +1336,7 @@ The old perf-base log's [render-split]/[stalls] (lists = decode + draw(host, tex
 1.01-era build (per-command clock reads) and does not apply; a new -Test perf-base run on the current build gives the split.
 
 ## 2026-12-21 Crackling music on Windows (first seen), and a test plan for later
-Observed (user, desktop GPU, 1.01 build, WASAPI 44100 Hz / 441-frame buffer, render 2400x1360): while recording a run
+Observed (1.01 build, WASAPI): while recording a run
 (`--record`), the music crackled in the load-save menu; sound effects sounded fine. First time on PC; the same sound as on
 Android. Checked so far, read-only:
 - The recording's log (`ALJIBAXC_PERF=log`): no `ran dry` events, no `took nothing ... dropped` lines, game frames 0.7-5 ms at

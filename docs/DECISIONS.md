@@ -33,7 +33,7 @@ Why things are the way they are. Newest first; each with the alternative rejecte
   same calls, a third of the size.
 - **2026-12 60 fps look-ahead deprecated** (user): running the next tick on a copy
   of the state for the extra frame (exact in-between places for everything) was
-  prototyped and measured (RESEARCH.md); it cost 3.7-4.9 ms a frame on the user's PC
+  prototyped and measured (RESEARCH.md); it cost 3.7-4.9 ms a frame on a PC
   and slowed heavy scenes (stage 0 cinematic at about 70% speed). Not in the code.
   Instead: per-object fixes that call the game's own code (as the camera), and the
   game made faster first; performance may not get worse than it is.

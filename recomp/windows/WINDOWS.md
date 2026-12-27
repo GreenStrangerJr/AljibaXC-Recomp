@@ -3,7 +3,7 @@
 ## You need
 - **Visual Studio 2022 or 2026** with the *Desktop development with C++*
   workload (includes MSVC, CMake and Ninja). With both installed, the script
-  uses the newest; pick one with `-VsPath "C:\Program Files\Microsoft Visual Studio\18\Community"`
+  uses the newest; pick one with `-VsPath "<Visual Studio folder>"`
   (2026) or `...\2022\Community`.
 - **Git for Windows** (`winget install --id Git.Git -e`, then open a new PowerShell window)
 - **Python 3** for the test kit (`winget install --id Python.Python.3.12 -e`)
@@ -11,7 +11,7 @@
 - Disk: a few GB for vcpkg; for the AOT build, plenty of RAM (16 GB+) and time
 
 ## Quick start (script)
-Put the project somewhere short and without spaces (e.g. `D:\Dev\AljibaXC\aljibaxc`; long paths break some vcpkg
+Put the project somewhere short and without spaces (e.g. `C:\src\aljibaxc`; long paths break some vcpkg
 builds), then from a PowerShell window in that folder:
 
     powershell -ExecutionPolicy Bypass -File recomp\windows\build_windows.ps1
@@ -42,10 +42,10 @@ in a headless test add `--extra --press 1200-1208:CROSS`.
 
 Play in a window:
 
-    cd D:\Dev\AljibaXC\aljibaxc
+    cd <PROJECT_ROOT>
     .\build\AljibaXC.exe --iso C:\games\game.iso --ms memstick
 
-(Run these from the project folder, e.g. `D:\Dev\AljibaXC\aljibaxc`; a new PowerShell window starts in `C:\WINDOWS\system32`.)
+(Run these from the project folder; a new PowerShell window starts somewhere else.)
 
 Keyboard: arrows = d-pad, Z/X/A/S = Cross/Circle/Square/Triangle, Q/W = L/R,
 Enter = Start, Backspace = Select, F12 = screenshot, F11 = frame dump (see

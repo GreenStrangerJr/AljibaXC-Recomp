@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Unpacks the newest test build on a Linux device (the Steam Deck) and starts it:
+# Unpacks the newest test build on a Linux device and starts it:
 # the counterpart of ALJIBAXC_BUILDS_DIR in release_linux.sh (docs/RELEASING.md).
 #
 #   unpack_build.sh [--no-run] [DIR]
 #
-# DIR (default ~/Desktop/dev) is where the builds arrive, e.g. by LocalSend:
+# DIR (default: the folder this script is in) is where the builds arrive:
 # AljibaXC-<version>-linux-x86_64-<commit>.tar.gz and its .sha256. The newest one is
 # checked and unpacked into DIR/<its name>/, a folder of its own, then:
 #   - the disc image: DIR/game.iso (any *.iso in DIR) is linked into its game
@@ -14,7 +14,7 @@
 #   - settings.ini is not copied: each build starts with the defaults.
 # Then it starts the game, its output also in run.txt (--no-run: unpack only).
 set -euo pipefail
-RUN=1; DIR=$HOME/Desktop/dev
+RUN=1; DIR=$(cd "$(dirname "$0")" && pwd)
 for a in "$@"; do
     case "$a" in
         --no-run) RUN=0 ;;
