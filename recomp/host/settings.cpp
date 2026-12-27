@@ -189,7 +189,7 @@ bool save_settings() {
         << "touch_size=" << s.touch_size << "        # GAME SETTINGS > TOUCHSCREEN: -9..+9 (half to double size)\n"
         << "[debug]\n"
         << "perf_overlay=" << s.perf_overlay << "      # performance overlay: 0 off, 1 compact, 2 full\n"
-        << "perf_csv=" << s.perf_csv << "          # 1: one line per frame to captures/perf_<date>_<time>.csv (tools/perf_summary.py)\n"
+        << "perf_csv=" << s.perf_csv << "          # 1: one line per frame to captures/perf_<date>_<time>.csv\n"
         << "report_seconds=" << s.report_seconds << "    # F12 bug reports also keep the last N seconds before F12 (0-10; 0 off)\n"
         << "debug_mode=" << s.debug_mode << "        # 1: debug mode (F4: object labels and list over the game)\n"
         << "[paths]\n"

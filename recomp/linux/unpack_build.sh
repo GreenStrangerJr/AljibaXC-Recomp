@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Unpacks the newest test build on a Linux device and starts it:
-# the counterpart of ALJIBAXC_BUILDS_DIR in release_linux.sh (docs/RELEASING.md).
+# the counterpart of ALJIBAXC_BUILDS_DIR in release_linux.sh.
 #
 #   unpack_build.sh [--no-run] [DIR]
 #

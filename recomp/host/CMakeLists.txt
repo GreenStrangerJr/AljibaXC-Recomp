@@ -37,7 +37,7 @@ if(ANDROID)
   set_target_properties(AljibaXC PROPERTIES OUTPUT_NAME main)
   target_compile_definitions(AljibaXC PRIVATE ALJIBAXC_ANDROID_APP=1)
   target_link_libraries(AljibaXC PRIVATE android log mediandk)   # mediandk: FFmpeg's MediaCodec support (libavcodec)
-  # AljibaXC (docs/OPTIMIZATION_PLAN.md, L2.1): calls between our own functions go straight to them
+  # AljibaXC: calls between our own functions go straight to them
   # instead of through the PLT (@plt was 3.4% of the game thread on the slow phone). Host sources are
   # compiled with hidden visibility and the library binds its own functions at link time
   # (-Bsymbolic-functions; this also covers the generated AOT units without recompiling them).
@@ -49,7 +49,7 @@ if(ANDROID)
     target_compile_options(AljibaXC PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
     target_link_options(AljibaXC PRIVATE -Wl,-Bsymbolic-functions)
   endif()
-  # AljibaXC (docs/OPTIMIZATION_PLAN.md, L2.2): ThinLTO over the host and PSPRecomp framework sources,
+  # AljibaXC: ThinLTO over the host and PSPRecomp framework sources,
   # so small functions in other files are inlined (GuestMemory::load32 was 2.1% of the game thread on the
   # slow phone as an out-of-line call). The generated AOT units and the vcpkg libraries stay ordinary
   # objects (each AOT unit already needs over 1 GB to compile).
@@ -60,10 +60,10 @@ if(ANDROID)
     target_compile_options(AljibaXC PRIVATE -flto=thin)
     target_link_options(AljibaXC PRIVATE -flto=thin)
   endif()
-  # AljibaXC (docs/OPTIMIZATION_PLAN.md, L2.3): profile-guided optimisation of the host and framework
+  # AljibaXC: profile-guided optimisation of the host and framework
   # sources (not the AOT units). GENERATE builds the instrumented library (main.cpp writes
   # aljibaxc-pgo-*.profraw in the app's folder); USE builds with the merged profile
-  # ALJIBAXC_ANDROID_PGO_DATA (llvm-profdata merge; tools/android_capture.ps1 -Test pgo -Phase fetch).
+  # ALJIBAXC_ANDROID_PGO_DATA (made with llvm-profdata merge).
   # recomp/android/build_android.ps1 -Pgo Generate|Use sets both; a build without -Pgo is OFF.
   set(ALJIBAXC_ANDROID_PGO "OFF" CACHE STRING "Android PGO: OFF, GENERATE or USE")
   set_property(CACHE ALJIBAXC_ANDROID_PGO PROPERTY STRINGS OFF GENERATE USE)
@@ -140,7 +140,7 @@ endif()
 # Extra programs started with sceKernelLoadExec (PCE.ELF = Rondo of Blood,
 # PEKE.ELF), each generated with psp_recomp --prefix <name>: their own object
 # library and ALJIBAXC_AOT_<NAME>; the host registers the set of the running program.
-# Other releases of the game (tools/release_aot.py, docs/REGION_SUPPORT.md) add their
+# Other releases of the game (tools/release_aot.py) add their
 # own sets the same way: us (BOOT.BIN), us_pce, us_peke.
 foreach(prog pce peke us us_pce us_peke)
   string(TOUPPER ${prog} PROG)

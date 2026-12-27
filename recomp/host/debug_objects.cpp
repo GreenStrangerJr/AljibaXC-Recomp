@@ -11,7 +11,7 @@
 // list, +0x2C count) hold model-space matrices at +0xF0 (translation row +0x120);
 // in cutscenes the motions carry the world position there (+0x90 stays 0), so an
 // object's place is the middle of its nodes, then the actor's own transform.
-// Found with the Claude-side test harness (kept outside the repository).
+// Found with the test harness (kept outside the repository).
 //
 // Where an object is on screen: its root node in world space, through the camera
 // the real frame draws with (the first view and projection matrices, viewport and
@@ -630,7 +630,7 @@ void debug_objects_capture(psprecomp::Runtime &rt, std::uint32_t real_list, cons
                          g.world, g.prims, g.vertices, double(g.x0), double(g.y0), double(g.x1), double(g.y1));
         std::fflush(f);
     }
-    // The game's hit boxes: the pool filled last (g_hitboxes, decomp/combat.c): lists of
+    // The game's hit boxes: the pool filled last (g_hitboxes): lists of
     // {vtable, first, last, 0, count} at +0x2580, +0x14 apart; +0x25D0 the pool in use; nodes
     // 0x50 bytes, allocated in a row; rect x0 y0 x1 y1 at +0x10 (world units), owner +0x20,
     // attrA +0x28 (bit 0: attack), attrB +0x2C (bits 0-3 team, 16-22 damage).

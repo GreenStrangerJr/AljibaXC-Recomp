@@ -7,7 +7,7 @@ Result: `build/dist/AljibaXC/` with `AljibaXC`, `lib/` (SDL3, FFmpeg; found via
 `$ORIGIN/lib`) and README.txt. Copy the folder anywhere and run `./AljibaXC`.
 The Vulkan loader is not packed: the program uses the system's
 `libvulkan.so.1`, as Yakumo's Linux releases do (vcpkg's loader could not open
-a window on Wayland; docs/DECISIONS.md).
+a window on Wayland).
 
 Needs git, cmake, ninja, python3 and a C++20 compiler, plus what vcpkg needs to
 build SDL3 and FFmpeg (pkg-config, nasm, autoconf, libtool, make) and the
@@ -32,10 +32,9 @@ library found neither in `lib/` nor on the system, and a need for
 check it and writes `SHA256SUMS.txt`. `--no-container` builds with this
 machine's own tools (a quick test; it then needs a glibc as new as this
 machine's), `--skip-build` packs the last build again. On Windows it runs in
-WSL 2 (Ubuntu) with podman. See [docs/RELEASING.md](../../docs/RELEASING.md).
+WSL 2 (Ubuntu) with podman.
 
 With `ALJIBAXC_BUILDS_DIR` set, a copy named with the commit and its `.sha256` go
 to `$ALJIBAXC_BUILDS_DIR/linux` for testing; on the device, `unpack_build.sh`
-unpacks the newest one into a folder of its own and starts it (RELEASING.md,
-"Testing before pushing").
+unpacks the newest one into a folder of its own and starts it.
 

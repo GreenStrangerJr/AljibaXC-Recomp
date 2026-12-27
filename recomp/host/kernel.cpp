@@ -434,7 +434,7 @@ void Kernel::raise_interrupt(std::uint32_t func, std::uint32_t a0, std::uint32_t
 // stayed cool. With it the system picks the clock (and cores) that just meet
 // the target. Resolved at run time: the APK still loads on Android 10-12.
 // ALJIBAXC_NO_PERF_HINT=1 turns it off.
-// AljibaXC (docs/OPTIMIZATION_PLAN.md, L1): the work is reported per new picture, summed over the
+// AljibaXC: the work is reported per new picture, summed over the
 // vblanks it took and divided by the vblanks a picture should take (1 at 60 fps, 2 at 30). Measured
 // per vblank, a picture that needs three vblanks was reported as three on-time frames, and the slow phone's
 // big cores stayed ~10% below their top clock in Stage 0's heavy part (hint off: ~5% faster per draw).

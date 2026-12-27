@@ -1579,7 +1579,7 @@ struct VulkanRenderer::Impl {
             std::memcmp(&a.push, &b.push, sizeof(PushConstants)) == 0;
     }
 
-    // AljibaXC (docs/RENDER_PLAN.md, slice B2): what a draw's state alone decides, kept for the next draw with the same
+    // AljibaXC: what a draw's state alone decides, kept for the next draw with the same
     // state (DrawCall::state_serial, set by GeState when any state field was refreshed). Direct, non-raw, 3D draws
     // only. A draw reuses it when every input below is the same; ALJIBAXC_NO_STATE_CACHE=1 turns it off and
     // ALJIBAXC_CHECK_STATE_CACHE=1 computes everything as before and compares it with the cached values.
@@ -2084,7 +2084,7 @@ struct VulkanRenderer::Impl {
     // draws: the STAGE title's ~900 wavy text pieces), 0 for none.
     std::uint32_t self_sample_run{};
     void snapshot_guest_words(const GuestMemory &memory, std::uint32_t address, Target &target);
-    // AljibaXC (render worker, docs/RENDER_WORKER.md): submit() in two halves. resolve_draw()
+    // AljibaXC (render worker): submit() in two halves. resolve_draw()
     // is the game thread's: it reads guest memory (the render-target and texture lookups, the
     // target's guest-word snapshot) and keeps the texture cache and the targets' guest-side
     // fields. submit_back() takes the draw and what resolve_draw() found and reads no guest
@@ -2104,7 +2104,7 @@ struct VulkanRenderer::Impl {
     [[nodiscard]] bool resolve_draw(const DrawCall &call, const GuestMemory &memory, DrawResolved &out);
     void submit_back(const DrawCall &call, const DrawResolved &resolved);
 
-    // AljibaXC (render worker, ALJIBAXC_RENDER_THREAD=1; docs/RENDER_WORKER.md): submit_back() on a
+    // AljibaXC (render worker, ALJIBAXC_RENDER_THREAD=1): submit_back() on a
     // thread of its own. The game thread hands over each draw it has resolved (an owned copy in a ring),
     // the worker records them in order into the frame's command buffer. Everything else that touches
     // the renderer's state first waits until the ring is empty (drain_worker()); draws that need more
@@ -8105,7 +8105,7 @@ void VulkanRenderer::Impl::worker_enqueue(const DrawCall &call, const DrawResolv
 
 #if defined(__linux__)
 namespace {
-// AljibaXC (docs/RENDER_PLAN.md section 11): the render worker's core. On a slow phone it was seen on a LITTLE core
+// AljibaXC: the render worker's core. On a slow phone it was seen on a LITTLE core
 // (Cortex-A53, 1.7 GHz) while the game thread ran on a big one, and it fell ~1500 records behind. Here it is limited
 // to the cores of every cluster but the slowest (by cpuinfo_max_freq): cores 4-7 on the slow phone. Test aid while the worker
 // is opt-in; ALJIBAXC_RENDER_THREAD_ANYCORE=1 leaves the placement to the system. Named "AljibaXC-render".

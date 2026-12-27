@@ -250,7 +250,7 @@ echo "Release: $TAR ($(( $(stat -c %s "$TAR") / 1048576 )) MB)"
 echo "         $OUT/SHA256SUMS.txt"
 
 # A copy for testing on devices, when ALJIBAXC_BUILDS_DIR names the folder that holds
-# android/, linux/ and windows/ (docs/RELEASING.md): linux/<name>-<commit>.tar.gz
+# android/, linux/ and windows/: linux/<name>-<commit>.tar.gz
 # and its .sha256, ready to send to the device (recomp/linux/unpack_build.sh).
 if [ -n "${ALJIBAXC_BUILDS_DIR:-}" ]; then
     [ -d "$ALJIBAXC_BUILDS_DIR/linux" ] || fail "ALJIBAXC_BUILDS_DIR is $ALJIBAXC_BUILDS_DIR, which has no linux folder"

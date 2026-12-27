@@ -5,7 +5,6 @@
 // over the game goes on to a stage, so another can follow.
 // ALJIBAXC_RONDO_SCENE=N (0 to 9, the order below): scene N as soon as a new game reaches a stage; the prologue is left.
 // It changes the stage reached and the character: use a memory stick folder of its own.
-// Addresses: docs/RESEARCH.md, "Rondo of Blood: playing any cutscene".
 #include "rondo_scenes.hpp"
 #include "kernel.hpp"
 #include "release.hpp"

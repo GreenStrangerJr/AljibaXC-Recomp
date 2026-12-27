@@ -109,8 +109,7 @@ The pictures no longer run ahead of the music.
 | USA | **ULUS10277** | 1.02 | UMD disc or PSN image |
 | Korea | **ULKS46155** | 2.00 | UMD disc image |
 
-Other versions are refused. Europe is the best tested; see
-[docs/REGION_SUPPORT.md](docs/REGION_SUPPORT.md).
+Other versions are refused. Europe is the best tested.
 
 ## Getting started
 
@@ -170,16 +169,14 @@ Settings, including 30 / 60 fps, are in the game's **OPTIONS** and in
 - The USA and Korean releases are less tested than the European one.
 
 **Bug reports:** set `[debug] debug_mode=1` in `settings.ini`, press F12 right
-after the problem and attach the `captures/report_NNN` folder. See
-[docs/BUG_REPORTS.md](docs/BUG_REPORTS.md).
+after the problem and attach the `captures/report_NNN` folder to an
+[issue](../../issues).
 
 ## For developers
 
 | | |
 |---|---|
 | [docs/BUILDING.md](docs/BUILDING.md) | build for Windows, Linux and Android |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how the pieces fit together |
-| [docs/DECOMP.md](docs/DECOMP.md) | reverse engineering of `BOOT.BIN` |
 | [recomp/README.md](recomp/README.md) | runtime notes |
 
 ## Credits

@@ -12,8 +12,8 @@ Needs Visual Studio 2022 or 2026 (C++ workload), Git and Python 3.
     powershell -ExecutionPolicy Bypass -File recomp\windows\build_windows.ps1 -Aot -Iso "C:\path\to\game.iso"
 
 Later builds can use `-Boot` with the `BOOT.BIN` the first build copied out. To
-build all regions, pass each disc image once (`-Iso`, `-IsoUs`, `-IsoKr`); see
-[REGION_SUPPORT.md](REGION_SUPPORT.md). The result is in `build\dist\AljibaXC`.
+build all regions, pass each disc image once (`-Iso`, `-IsoUs`, `-IsoKr`).
+The result is in `build\dist\AljibaXC`.
 More: [recomp/windows/WINDOWS.md](../recomp/windows/WINDOWS.md).
 
 ## Linux
@@ -40,7 +40,3 @@ device connected over USB. More: [recomp/android/ANDROID.md](../recomp/android/A
 
 Copy `build/dist/AljibaXC` anywhere, put your disc image in its `game` folder and
 start `AljibaXC` (`AljibaXC.exe` on Windows).
-
-## Releases
-
-See [RELEASING.md](RELEASING.md).

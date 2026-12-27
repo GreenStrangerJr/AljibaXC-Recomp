@@ -164,7 +164,7 @@ public:
     std::uint64_t idle_us() const { return idle_us_; }      // real time spent waiting (real-time clock)
     // AljibaXC: the presenter reports each new picture (the game flipped at this vblank) and how many
     // vblanks a picture should take (1 at 60 fps, 2 at 30). The Android performance hint reports the
-    // work per picture with it, so a late picture asks for more clock (docs/OPTIMIZATION_PLAN.md, L1).
+    // work per picture with it, so a late picture asks for more clock.
     void note_flip(unsigned vblanks_per_picture) { flip_pending_ = true; flip_vblanks_ = vblanks_per_picture; }
     // Exclusive section: the current thread is not preempted (other ready threads,
     // interrupts included, wait until it ends). If that thread blocks anyway,

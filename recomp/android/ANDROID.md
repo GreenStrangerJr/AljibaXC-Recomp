@@ -92,4 +92,4 @@ quicker tests; the US one is its own app (`io.github.greenstrangerjr.aljibaxc.us
 
 `-Release` builds the APK to publish, `dist\release\AljibaXC-<version>-android-arm64.apk`,
 signed with the release key (made once with `recomp\release\new_release_key.ps1`)
-and checked for game data. See [docs/RELEASING.md](../../docs/RELEASING.md).
+and checked for game data.

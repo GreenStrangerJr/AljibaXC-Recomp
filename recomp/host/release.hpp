@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The release of the game that is running (docs/REGION_SUPPORT.md), and the
+// The release of the game that is running, and the
 // guest addresses the host uses, translated to it.
 //
 // The host's addresses are written for the European release, ULES00841 v1.03:
@@ -36,7 +36,7 @@ void set_current_release(const ReleaseInfo &release);
 // The supported releases, for messages ("Europe (ULES00841) v1.03, USA (ULUS10277) v1.02").
 const char *supported_releases_text();
 // What makes a release that runs another's compiled code behave as its own
-// (Korea on the US code: docs/REGION_SUPPORT.md). BOOT.BIN, after its code is registered.
+// (Korea on the US code). BOOT.BIN, after its code is registered.
 void install_release_fixes(psprecomp::Runtime &rt);
 
 enum class Program { Boot, Ps };

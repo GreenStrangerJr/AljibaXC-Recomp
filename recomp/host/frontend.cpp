@@ -19,7 +19,7 @@ int task_state(psprecomp::Runtime &rt, TaskRef &t) {
     // The game's task list (task manager 0x2EE950: first task, then +4 the next) has
     // every task: looked up there (a few microseconds), instead of scanning the heap
     // for the virtual table (22 MB, every 30th call: twice a second for the second
-    // player's task, which is never there). Claude-side profile, 2026-12-04.
+    // player's task, which is never there). Test harness profile, 2026-12-04.
     {
         constexpr std::uint32_t kTaskManager = 0x08804000u + 0x002EE950u;
         const std::uint32_t mgr = BootAddr(kTaskManager);
@@ -32,7 +32,7 @@ int task_state(psprecomp::Runtime &rt, TaskRef &t) {
     t.since_scan = 0;
     // Read in place (it used to copy the 22 MB heap out first, in 1 MB pieces: a
     // second player's task, which is never there, was looked for this way twice a
-    // second, every time; Claude-side profile, 2026-12-04).
+    // second, every time; Test harness profile, 2026-12-04).
     if (const std::uint8_t *heap = m.raw_pointer(kHeapLo, kHeapHi - kHeapLo)) {
         for (std::size_t i = 0; i + 4 <= kHeapHi - kHeapLo; i += 4) {
             std::uint32_t v;

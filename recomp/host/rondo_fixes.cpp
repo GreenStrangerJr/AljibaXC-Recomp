@@ -2,7 +2,6 @@
 // Rondo of Blood (PCE.ELF): faults of the PSP port itself, not of the recompilation,
 // put right by writing the game's own variables once per vblank. PCE.ELF is the PC Engine
 // game converted to native code, with an ATRAC3 player in place of the CD.
-// Addresses and measurements: docs/RESEARCH.md, "Rondo of Blood: fades, room changes, CD".
 //
 // 1. Music fades. The player's per-frame update (0x089825E8) computes a fade out as
 //    start + remaining/duration * (target - start): from silence up to full volume, then

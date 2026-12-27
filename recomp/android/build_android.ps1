@@ -60,7 +60,7 @@ if (-not $WorkDir) {
 }
 $Deps = Join-Path $WorkDir "deps"
 if (-not $PgoData) { $PgoData = Join-Path (Split-Path -Parent "$Root") "builds\pgo\aljibaxc.profdata" }
-if ($Pgo -eq "Use" -and -not (Test-Path $PgoData)) { throw "-Pgo Use: no profile at $PgoData (record one with -Pgo Generate, then tools\android_capture.ps1 -Test pgo -Phase fetch)" }
+if ($Pgo -eq "Use" -and -not (Test-Path $PgoData)) { throw "-Pgo Use: no profile at $PgoData (record one with -Pgo Generate, then merge the app folder's aljibaxc-pgo-*.profraw with the NDK's llvm-profdata)" }
 if ($Pgo -eq "Use") { $PgoData = (Resolve-Path $PgoData).Path }
 . (Join-Path $Root "recomp\release\release_common.ps1")   # also the test copy (Copy-AljibaXCTestBuild)
 if ($Test -and $Release) { throw "-Test or -Release, not both" }

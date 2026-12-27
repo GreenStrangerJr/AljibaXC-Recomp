@@ -4,7 +4,7 @@
 // load*(), with main RAM read straight through a pointer instead of an
 // out-of-line call that resolves the region each time. Anything outside main RAM
 // (EDRAM, the scratchpad, invalid addresses) goes to GuestMemory as before.
-// A Claude-side profile (2026-12-04, Stage 1 replay) had GuestMemory::load32 at a
+// A profile (2026-12-04, Stage 1 replay) had GuestMemory::load32 at a
 // third of the host's time outside the renderer.
 #pragma once
 #include <psprecomp/runtime.hpp>

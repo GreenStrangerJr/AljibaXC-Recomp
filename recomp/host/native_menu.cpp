@@ -794,7 +794,7 @@ constexpr BootAddr kSaveData = A(0x37011C), kSaveShadow = A(0x390BEC);   // the 
 constexpr BootAddr kFadeLevel = A(0x48661C);          // 0 clear .. 255 black
 
 // CHEATS, UNLOCK GAMES: ORIGINAL GAME on the title menu lists the extras whose byte
-// (save +0x10: Rondo of Blood, Symphony of the Night, Peke; decomp/unlock.c) is not 0.
+// (save +0x10: Rondo of Blood, Symphony of the Night, Peke) is not 0.
 // The cheat puts its own value (kUnlockedByCheat) where a byte is 0, every vblank, since
 // loading a save replaces them; the game's 1 is left alone. Switched off, its values go
 // back to 0. The file on disk never has them (hle_system.cpp), nor does the file's record

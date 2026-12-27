@@ -47,7 +47,7 @@ def main(argv):
             fresh = licence + f.read()
     if check:
         if fresh != current:
-            print("ge_shaders.inc is stale: run tools/claude/regen_shaders.py")
+            print("ge_shaders.inc is stale: run tools/regen_shaders.py")
             return 1
         print("ge_shaders.inc matches the shaders")
         return 0

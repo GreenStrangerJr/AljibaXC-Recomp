@@ -2,8 +2,8 @@
 // Places where the game leans on the PSP's own arithmetic and goes wrong with exact
 // numbers. Each is put right in the game's objects, once per vblank, and nowhere else.
 //
-// The fish of Stage 2 (TaskObject, kind 0x47 at +0xA0; update 0x1353D8; docs/RESEARCH.md,
-// "The fish in the golden skeleton's arena"). It swims 750 units from its home (+0x30),
+// The fish of Stage 2 (TaskObject, kind 0x47 at +0xA0; update 0x1353D8), in the golden
+// skeleton's arena. It swims 750 units from its home (+0x30),
 // then turns by 0x3DB2B8C3 radian a tick (5 degrees and 1.3e-6 of a degree) until
 // int(heading + 0.1) is a multiple of 180. With exact sines 36 steps end a hair past 180,
 // which reads as -179.99, so int() gives -179: it went all the way round, made that

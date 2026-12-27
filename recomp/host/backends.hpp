@@ -12,7 +12,7 @@ struct VideoBackend {
     virtual void list_resumed() {}
     // One run of a display list (from its start or a stall, to its end or the next stall)
     // is about to begin / has ended: where the renderer times the list work, once per run
-    // instead of once per GE command (a clock read each; Android 1.02, see DECISIONS.md).
+    // instead of once per GE command (a clock read each; Android 1.02).
     virtual void ge_run_begin() {}
     virtual void ge_run_end() {}
     // sceDisplaySetFrameBuf changed the shown buffer (the game flipped), at the moment it did.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Run AljibaXC with full diagnostics and print a short report to paste back.
+"""Run AljibaXC with full diagnostics and print a short report.
 
   python run_test.py --host path/to/AljibaXC[.exe] --iso game.iso [--boot BOOT.BIN]
                      [--frames 3600] [--window] [--out test_run]

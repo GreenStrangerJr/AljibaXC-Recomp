@@ -105,7 +105,7 @@ using namespace psprecomp;
 namespace aljibaxc { std::uint64_t ge_prim_count(); }
 
 #if defined(__ANDROID__) && defined(ALJIBAXC_PGO_GENERATE)
-// AljibaXC (docs/OPTIMIZATION_PLAN.md, L2.3): the instrumented build for profile-guided optimisation
+// AljibaXC: the instrumented build for profile-guided optimisation
 // (CMake -DALJIBAXC_ANDROID_PGO=GENERATE). The counts go to aljibaxc-pgo-%m.profraw in the app's folder
 // (reachable with adb, as the log); %m merges every run and every restart into the same file. Android may
 // kill the app without running exit handlers, so a thread writes the counts every 20 s (and resets them, so
@@ -1097,7 +1097,7 @@ static int run_host(int argc, char **argv) {
             unsigned a0 = 0, a1 = 0; char dir[512] = {};
             if (std::sscanf(shot_range, "%u:%u:%511s", &a0, &a1, dir) == 3 && presented >= a0 && presented <= a1 && shot_every(presented - a0))
                 write_png(std::string(dir) + "/f" + std::to_string(presented) + ".png", rgba, w, h);
-            // Which list made the image shown now (for the Claude-side test harness): at this
+            // Which list made the image shown now (for the test harness): at this
             // present the next list is being drawn, so an extra list in progress means a
             // real image on screen.
             if (presented >= a0 && presented <= a1) std::fprintf(stderr, "[shot] f%u v%u %s\n", presented, kernel().vcount(), fps60_drawing_extra() ? "real" : "extra");
@@ -1175,7 +1175,7 @@ static int run_host(int argc, char **argv) {
                     const double cms = (cs.begin_ms - cow0.begin_ms + cs.restore_ms - cow0.restore_ms) / frames;
                     const double cfault = double(cs.faulted - cow0.faulted) / cdraws, cpre = double(cs.presaved - cow0.presaved) / cdraws;
                     cow0 = cs;
-                    // What a GE worker thread would have to wait for (docs/RESEARCH.md, option 6), per second:
+                    // What a GE worker thread would have to wait for, per second:
                     // draws and list runs it would be fed; block transfers (a GPU readback each) and the shown
                     // picture's copy into guest VRAM, with the time they take (ms of each second).
                     static YakumoVideo::Stats gw0;
@@ -1258,7 +1258,7 @@ static int run_host(int argc, char **argv) {
                 if (sdl.take_debug_pause() && settings().debug_mode && menu) debug_paused = !debug_paused;
                 // The picture just shown: the game draws one ahead, so when the list it
                 // drew last is an extra one, the picture on screen is real (as the
-                // software path's [shot] line, checked on Claude's side). At 30 fps all are.
+                // software path's [shot] line, checked with the test harness). At 30 fps all are.
                 const bool real = !fps60_extra_frames_active() || fps60_drawing_extra();
                 if (debug_paused && !(until_real && !real)) {
                     until_real = false;

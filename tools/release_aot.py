@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Generate the game code (AOT C++) for another release of the game than the
-European one, which the build scripts generate themselves (docs/REGION_SUPPORT.md).
+European one, which the build scripts generate themselves.
 
     release_aot.py --iso US.iso --deps deps --psp-recomp psp_recomp[.exe]
                    --sotn-tool sotn_overlays[.exe] --cmake-args deps/us/cmake_args.txt
@@ -36,7 +36,7 @@ RELEASES = {
     "c2fc9a5bbee7403183ad879eb6c7b71f8cc67096": ("us", "USA, ULUS10277 v1.02"),
 }
 
-# Korea (ULKS46155 v2.00) runs the US code (docs/REGION_SUPPORT.md): its four programs
+# Korea (ULKS46155 v2.00) runs the US code: its four programs
 # differ from the US ones only in these words (file offsets: two disc ID strings, the
 # saves' parental level, and in BOOT.BIN two swapped icon positions), which the host
 # makes good (release.cpp, hle_system.cpp). Only its SOTN overlays that differ are
@@ -75,8 +75,8 @@ def take_korea(iso, rdir):
             sys.exit(f"release_aot: {iso} is not the Korean release (ULKS46155 v2.00)")
         diff = differing_words(us_path, kr_path)
         if diff != KOREA_WORDS[prog]:
-            sys.exit(f"release_aot: the Korean {prog} differs from the US one beyond the known words "
-                     f"(docs/REGION_SUPPORT.md): it cannot run on the US code")
+            sys.exit(f"release_aot: the Korean {prog} differs from the US one beyond the known words: "
+                     f"it cannot run on the US code")
     kr_bin = os.path.join(rdir, "kr", "PSPBIN")
     shutil.rmtree(kr_bin, ignore_errors=True)
     if not extract(iso, [("PSP_GAME/USRDIR/res/ps/PSPBIN/", kr_bin)]):

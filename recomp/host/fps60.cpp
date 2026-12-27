@@ -1856,7 +1856,7 @@ std::vector<StateWord> list_state(psprecomp::Runtime &rt, std::uint32_t start) {
         // fixed colours A and B. Not 0xDF (the blend mode: its bytes are factors and
         // the equation, not a colour): "half a step on" made blend modes that do not
         // exist, and the Stage 1 plant's fire explosion came out blue-green, with
-        // black smoke, in the extra frames (user report; found on Claude's side
+        // black smoke, in the extra frames (user report; found with the test harness
         // replaying the user's recording).
         case 0x55: case 0x56: case 0x57: case 0x58: case 0xCF: case 0xE0: case 0xE1:
             if (out.size() < 65536) out.push_back({pc, w});
@@ -2443,7 +2443,7 @@ void smooth_meshes(psprecomp::Runtime &rt, std::uint32_t list) {
             const bool ahead = diff < 0.2 * lr;
             bool lag = !ahead && le < 0.35 * lr && dot >= 0.0;
             // Put half a step on only when the step before went the same way by about as
-            // much (a steady move). Found on Claude's side in Stage Select: just after the
+            // much (a steady move). Found with the test harness in Stage Select: just after the
             // model changed, the last "step" was from a piece of the old stage's model to
             // one of the new one (500-700 units), and three pieces of the new tower were
             // thrown that far for a frame (user report: models broken for a frame).
@@ -2766,7 +2766,7 @@ unsigned g_2d_real_v = 0, g_2d_prev_v = 0, g_2d_prev2_v = 0;   // their vblanks 
 // the same memory (static data, which would keep the change), held frames, and a
 // group that did not move the same way in the step before (a one-off move: the
 // pause menu's flame cursor jumps a line in one frame; put half a step on it went
-// past the line and snapped back, found with the Claude-side harness).
+// past the line and snapped back, found with the test harness).
 // Nor the last step of a scroll (below). ALJIBAXC_FPS60_2D=0: off.
 bool smooth_2d_on() {
     static const bool on = fix_on("ALJIBAXC_FPS60_2D");
@@ -3146,7 +3146,7 @@ void update_projectiles(psprecomp::Runtime &rt) {
     if (g_projectile_frame % 4u == 1u) {
         // Through a raw pointer (16 MB in 16-byte steps): with the checked load32 this
         // scan and the score pops' were the biggest host costs of a 60 fps frame
-        // (Claude-side profile, 2026-12-04: a quarter of the time outside the renderer).
+        // (Test harness profile, 2026-12-04: a quarter of the time outside the renderer).
         // One pass finds the score pops too (update_score_pops, right after, takes them).
         if (const std::uint8_t *heap = m.raw_pointer(kObjHeapLo, kObjHeapHi - kObjHeapLo)) {
             auto w = [heap](std::uint32_t off) { std::uint32_t v; std::memcpy(&v, heap + off, 4); return v; };
@@ -3824,11 +3824,11 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         rt.memory().copy_out(kAnimLo, std::span<std::uint8_t>(reinterpret_cast<std::uint8_t *>(g_anim_now.data()), n * 4));
         snapshot_real_nodes(rt);
         note_late_places(rt, g_late_real, true);
-        static const bool trace_hit = std::getenv("ALJIBAXC_TRACE_HITBOXES") != nullptr;   // the game's hit box pools (decomp/combat.c), to learn their layout
+        static const bool trace_hit = std::getenv("ALJIBAXC_TRACE_HITBOXES") != nullptr;   // the game's hit box pools, to learn their layout
         if (trace_hit)
             if (std::FILE *const ftf = frame_trace()) {
                 const std::uint32_t pool = kBase + 0x480B10;
-                // decomp/combat.c: four list records {vtable, first, last, 0, count} at +0x2580 (pool 0 and 1 active,
+                // Four list records {vtable, first, last, 0, count} at +0x2580 (pool 0 and 1 active,
                 // then their free lists); +0x25D0 the pool being filled; nodes +0x04 next; rect x0 y0 x1 y1 at +0x10.
                 auto &mm = rt.memory();
                 const unsigned cur = mm.load32(pool + 0x25D0u) & 1u;
@@ -5285,7 +5285,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 }
                 // Its matrices (local +0xB0, model space +0xF0, rows of 4) must keep the
                 // length of their axes: put on in straight lines, a fast turn stretches
-                // them. Found with the Claude-side harness (every bone of every extra
+                // them. Found with the test harness (every bone of every extra
                 // frame checked against the real frames around it): the horses' legs
                 // turn about 50 degrees a frame at a gallop and stop at the end of each
                 // stride; twice a stride a leg came out 25% longer and turned about 50
@@ -5994,7 +5994,7 @@ bool fps60_scythe_bones(psprecomp::Runtime &rt, std::uint32_t pc, std::uint32_t 
 }
 
 // A bone matrix put on in straight lines is still the same shape: its three axes keep
-// their lengths (within 5%). Found with the Claude-side harness: at the stage 0 cut
+// their lengths (within 5%). Found with the test harness: at the stage 0 cut
 // from the cutscene to the cart fight, the scythe's five bones had a history that
 // spanned the switch to its gameplay animation; put half a step on, their axes grew
 // by 20-55% and the scythe was drawn stretched and in pieces for one frame. A fast
@@ -6478,7 +6478,7 @@ bool fps60_take_extra_list(std::uint32_t start) {
 }
 void fps60_withheld_callback() { ++g_extra_callbacks_withheld; }
 // ---- World and view matrices (the matrix pass) ---------------------------------
-// Found by running the stage 0 intro on Claude's side and saving every frame: the
+// Found by running the stage 0 intro in the test harness and saving every frame: the
 // green disc Death throws at the cart (the scythe's spinning blur, 0955BCC0 /
 // 095576C0) is an afterimage: the game draws it with the scythe's place one real
 // frame back (its world matrix, which only tick 1 updates) and the view of one

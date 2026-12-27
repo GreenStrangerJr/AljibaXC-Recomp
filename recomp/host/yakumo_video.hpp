@@ -61,7 +61,7 @@ public:
     void idle_until(std::chrono::steady_clock::time_point wake);
     // flips: new game frames (the game flipped) seen at a present; repeats_skipped: presents of an
     // unchanged picture not made (Android, see present()).
-    // For the GE-worker design (docs/RESEARCH.md, option 6): what would force the game thread to wait for a
+    // For the GE-worker design: what would force the game thread to wait for a
     // worker. lists: list runs (EnQueue / UpdateStallAddr); transfers: block transfers (a GPU readback each);
     // readback_ms: time in those readbacks; writebacks / writeback_ms: the shown picture copied into guest VRAM.
     struct Stats { std::uint64_t draws = 0, presents = 0, transfers = 0, flips = 0, repeats_skipped = 0, lists = 0, writebacks = 0;

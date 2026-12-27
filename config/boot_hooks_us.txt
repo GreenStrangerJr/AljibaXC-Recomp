@@ -3,7 +3,7 @@
 # game_frame's two 60 fps points, func_00039360's tick-2 animation skip (fps60.cpp), and the
 # title OPTIONS screen's and title menu's logic and drawing (RECOMP SETTINGS, END GAME,
 # WALLPAPER, DISPLAY SIZE: native_menu.cpp). One address per line.
-# USA, ULUS10277 v1.02: the European ones mapped by tools/region (docs/REGION_SUPPORT.md),
+# USA, ULUS10277 v1.02: the European ones mapped to this release,
 # each checked against the code around it.
 0x0882DBE0
 0x0882DCE0

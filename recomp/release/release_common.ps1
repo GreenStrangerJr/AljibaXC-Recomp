@@ -164,7 +164,7 @@ function Write-Checksums([string]$Dir, [string[]]$Files) {
 }
 
 # A copy for testing on devices, when ALJIBAXC_BUILDS_DIR names the folder that holds
-# android\, linux\ and windows\ (docs\RELEASING.md, "Testing before pushing"):
+# android\, linux\ and windows\:
 # <Platform>\<name>-<commit><extension> ("-dirty" after the commit when the
 # checkout has uncommitted changes) and its .sha256, in sha256sum's format.
 # Without ALJIBAXC_BUILDS_DIR nothing happens.

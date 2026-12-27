@@ -66,7 +66,7 @@ std::vector<std::uint8_t> make_param_sfo(Runtime &rt, std::uint32_t p, const std
     const std::string title = guest_str(rt, p + 0x80, 0x80), stitle = guest_str(rt, p + 0x100, 0x80),
                       detail = guest_str(rt, p + 0x180, 0x400);
     // Korea runs the USA's code, which stores 5 here; Korea's own code stores 7
-    // (li v0, 7 before sb v0, 0x580: docs/REGION_SUPPORT.md).
+    // (li v0, 7 before sb v0, 0x580).
     const std::uint32_t parental =
         aljibaxc::current_release().id == aljibaxc::Release::Korea ? 7u : rt.memory().load8(p + 0x580);
     std::vector<std::uint8_t> files(3168, 0);                     // 99 entries: name[13], hash[16], pad[3]

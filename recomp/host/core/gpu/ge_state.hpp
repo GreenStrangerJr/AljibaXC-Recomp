@@ -331,7 +331,7 @@ public:
     [[nodiscard]] std::uint32_t view_matrix_source() const noexcept { return view_matrix_source_; }
     [[nodiscard]] std::uint64_t vertex_count() const noexcept { return vertex_count_; }
     [[nodiscard]] std::uint64_t unhandled_command_count() const noexcept { return unhandled_commands_; }
-    // AljibaXC (docs/RENDER_PLAN.md, slice B1): draws that had to refresh the DrawCall's state fields, and
+    // AljibaXC: draws that had to refresh the DrawCall's state fields, and
     // (ALJIBAXC_CHECK_GE_STATE=1) the fields found different from the live state. The rest reused it.
     [[nodiscard]] std::uint64_t state_copy_count() const noexcept { return state_copies_; }
     [[nodiscard]] std::uint64_t state_check_failures() const noexcept { return state_check_failures_; }

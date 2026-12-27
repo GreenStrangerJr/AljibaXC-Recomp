@@ -7,9 +7,9 @@
 - Headless by default: runs 3600 frames (one minute of game time), saves a
   screenshot halfway, the audio channels as WAV, the full log and `report.txt`
   in `test_run/`.
-- `--window` plays it in the SDL window instead (controls in `recomp/README.md`).
+- `--window` plays it in the SDL window instead (controls in the main [README](../../README.md#controls)).
 - `--frames N` changes the length; `--extra ...` passes more options to the host.
 
-Paste `report.txt` back for debugging; it lists how far the game got, why it
+`report.txt` lists how far the game got, why it
 stopped, crash location (pc/ra), missing files, unimplemented calls, renderer
 and audio statistics, and the thread table at exit.

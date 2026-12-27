@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Debug mode, part 3: going straight to a stage and area, through the game's own
-// area change (no save states). Found with the Claude-side harness (docs/RESEARCH.md,
-// "Stages, areas and the checkpoint").
+// area change (no save states). Found with the test harness.
 //
 // TaskGame (virtual table 0x2EC5BC; state at +0x30, 0x1B while playing) changes area
 // when something asks for one with func_00060C7C(entrance x, entrance y, area), the

@@ -492,7 +492,7 @@ void SettingsMenu::overlay_frame(bool show) {
 // Debug mode, paused: the warp window (debug_warp.cpp). Stage (in Stage Select's
 // order) and area, entrance 0; true when a warp was asked for.
 // The stages' names as the game menu shows them (STAGE n), by the game's stage number
-// (checked on Claude's side: the record's stage set to each, the game menu read).
+// (checked with the test harness: the record's stage set to each, the game menu read).
 static const char *stage_name(int stage) {
     static const char *const names[] = {"0", "1", "2", "2'", "3", "3'", "4", "4'", "5", "5'", "6", "7", "8"};
     return stage >= 0 && stage < int(sizeof names / sizeof names[0]) ? names[stage] : "?";
@@ -569,7 +569,7 @@ static bool warp_window() {
 }
 
 // Debug mode, paused: the player's sub-weapon (debug_warp.cpp), by the pickups' codes
-// (Richter's checked on Claude's side: each given, its HUD icon read; Maria's read
+// (Richter's checked with the test harness: each given, its HUD icon read; Maria's read
 // from the pickups in a memory dump).
 static void subweapon_window() {
     static const char *const richter_names[] = {"none", "Dagger", "Axe", "Holy Water", "Cross", "Bible", "Stop Watch", "Key"};

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Debug mode: the game's saved event and progress flags (docs/RESEARCH.md, "Event
-// and progress flags"). They live in the save block (0x37011C): each file has a
+// Debug mode: the game's saved event and progress flags. They live in the save block (0x37011C): each file has a
 // record of 0x1FC bytes from 0x3701AC (whose first word is the file in use), read
 // and written through small getters and setters (0x2CA54 .. 0x2D46C). What each
 // group is, from those setters' callers:
@@ -14,9 +13,9 @@
 //                       once shown (0x9A118).
 //   +0x2E + n (16)      set by stage objects (n 2, 9, 11, 13) and TaskGame (0, 14, 15).
 //   +0x3E + n (3)       extras unlocked (PC Engine, SOTN, Peke), also at save +0x10
-//                       (set_extra_unlocked, 0x2CDE8; decomp/unlock.c).
+//                       (set_extra_unlocked, 0x2CDE8).
 //   +0x140 + n (49)     progress flags, also at save +0x40 (progress_flag_set,
-//                       0x2D46C; decomp/events.c): 0-11 set at checkpoint areas
+//                       0x2D46C): 0-11 set at checkpoint areas
 //                       (table 0x2C0C40 by area), 12-48 by pickups 0x29-0x4D; all 49
 //                       set the completion bytes (save +0x71, record +0x171, 3 each).
 // Changing a flag changes the save in memory: it is saved when the game next saves.

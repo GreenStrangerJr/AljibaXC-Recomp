@@ -39,7 +39,7 @@ struct DebugDraw {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;   // on the PSP screen (480x272), clipped
 };
 
-// One of the game's hit boxes (the registry of decomp/combat.c) of the last real frame, as the
+// One of the game's hit boxes of the last real frame, as the
 // four corners of its world rectangle on the PSP screen (480x272). Attack boxes (the
 // game's "sources") hurt what they touch; hurt boxes (collectors) are what can be hit.
 struct DebugBox {

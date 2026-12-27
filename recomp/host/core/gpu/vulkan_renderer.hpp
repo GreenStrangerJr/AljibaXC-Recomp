@@ -231,7 +231,7 @@ public:
     [[nodiscard]] std::uint64_t frames_presented() const noexcept;
     [[nodiscard]] std::uint64_t draws_submitted() const noexcept;
 
-    // AljibaXC: the render worker (ALJIBAXC_RENDER_THREAD=1, docs/RENDER_WORKER.md), counted since the
+    // AljibaXC: the render worker (ALJIBAXC_RENDER_THREAD=1), counted since the
     // start: draws handed to it, draws it could not take (they drain it and record on the game thread),
     // times the game thread waited for it to finish and for how long, times the ring was full, and the most
     // draws it was ever behind by. All zero while it is off.
@@ -246,7 +246,7 @@ public:
     };
     [[nodiscard]] WorkerStats worker_stats() const noexcept;
 
-    // AljibaXC (docs/RENDER_PLAN.md, slice B2): draws that reused the state cached from the draw before (hits), had to
+    // AljibaXC: draws that reused the state cached from the draw before (hits), had to
     // compute it (misses), could not use the cache (ineligible), and check-mode differences (ALJIBAXC_CHECK_STATE_CACHE=1).
     struct StateCacheStats {
         std::uint64_t hits{};

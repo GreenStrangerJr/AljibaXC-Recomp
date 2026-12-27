@@ -3,8 +3,7 @@
 // European BOOT.BIN only (the code addresses below have no US counterpart in release.cpp).
 //
 // The game's own two-player rush runs over ad hoc: each PSP simulates its own player and
-// is told where the other one is. Here one game plays both. docs/RESEARCH.md, "BOSS RUSH
-// for two", has the addresses. What is done, all of it from outside the generated code:
+// is told where the other one is. Here one game plays both. What is done, all of it from outside the generated code:
 //
 //  - The lobby. COOP (the game's HOST) in the BOSS RUSH menu skips the
 //    network and goes on to the course as the host of a two-player session.
