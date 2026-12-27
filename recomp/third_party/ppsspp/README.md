@@ -21,4 +21,4 @@ GPL 3.0 (the project itself is GPL 2.0 or later); see CREDITS.md.
 
 To update: copy the same files from a newer PPSSPP checkout, record the commit here,
 and check that every EBOOT.BIN of a supported release still decrypts to its BOOT.BIN
-(docs/REGION_SUPPORT.md lists the SHA-1s).
+(SHA-1s: `config/boot.sha1` and `tools/release_aot.py`).
