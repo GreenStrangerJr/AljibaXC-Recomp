@@ -182,6 +182,8 @@ std::string g_lock_broken_by;                    // the thread that blocked, bre
 unsigned g_lock_broken_frames = 0;      // this frame's mode, decided at H1 (setting may change any time)
 float g_cam_prev[4][3] = {};     // camera vectors at the previous real frame
 float g_fov_now = 0.0f, g_fov_prev = 0.0f, g_fov_prev2 = 0.0f;   // the camera's field of view, the same
+float g_fov_next = 0.0f;         // the scene's next field of view (FOV_EXACT), when g_fov_next_ok
+bool g_fov_next_ok = false, g_fov_trusted = false;   // ... and whether the last one came true
 float g_cam_prev2[4][3] = {};    // ... and the one before (cut detection)
 float g_cam_now[4][3] = {};      // ... and at this one
 // The camera's up vector (+0x40), the view's roll: cutscenes roll the camera.
@@ -4020,6 +4022,9 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         g_fov_prev2 = g_fov_prev;
         g_fov_prev = g_fov_now;
         g_fov_now = load_f(rt, kCameraFov);
+        // FOV_EXACT: the zoom call is used only while its last forecast came true (see predict_fov).
+        if (g_fov_next_ok) g_fov_trusted = g_fov_next == g_fov_now;
+        g_fov_next_ok = false;
         if (!g_cam_valid) { std::memcpy(g_cam_prev, g_cam_now, sizeof g_cam_now); std::memcpy(g_cam_prev2, g_cam_now, sizeof g_cam_now); g_cam_valid = true; }
         // How often the camera predicted for the last extra frame is where tick 1 put
         // it (eye and target to 0.01): "[camera]" every 600 real frames with the judder
@@ -4330,6 +4335,43 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c);
 // The camera block (0x470 bytes) and the sound listener it updates (0x4450D0 +0xC80)
 // are put back right after; the rest it writes is its own scratch and constant
 // tables (0x3F58E8, set once).
+// The field of view of a drawn scene (DXC decomp FPS07, change 4): TaskDemo's states call
+// 0C0164 with the task in phase 0, after the camera tick; it steps camera +F4 by the zoom
+// records for the scene time at task +78 (the camera clock +2C0 less 0 or 1). Called once
+// more with the next time (the clock's step from the camera prediction added), it gives the
+// next real frame's value, and the extra frame goes half way. It adds to the last value, so
+// camera +F4 is set back first and task +70..+7F saved round it. Which state the task is in
+// is not read, so the value is used only while the forecast for this frame came true (it does
+// on a still shot before a zoom); otherwise the trend below. The trend missed a zoom's first
+// step and overshot its end by half a step. ALJIBAXC_FPS60_FOV_EXACT=0: the trend alone.
+constexpr BootAddr kTaskDemoVtable = kBase + 0x2EC8BCu, kSceneZoom = kBase + 0xC0164u;
+bool predict_fov(psprecomp::Runtime &rt, AllegrexContext &ctx, std::uint32_t clock_was, const std::vector<std::uint8_t> &cam,
+                 std::function<void(AllegrexContext &)> then) {
+    static const bool on = fix_on("ALJIBAXC_FPS60_FOV_EXACT") && fix_on("ALJIBAXC_FPS60_FOV");
+    if (!on) return false;
+    auto &m = rt.memory();
+    const std::uint32_t clock_next = m.load32(kCamera + 0x2C0u);
+    if (clock_next == clock_was || clock_next == 0xFFFFFFFFu || clock_next - clock_was > 2u) return false;
+    std::uint32_t task = 0, t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x100u); ++i, t = m.load32(t + 4u))
+        if (m.load32(t) == kTaskDemoVtable && !(m.load32(t + 0x14u) & 2u)) { task = t; break; }
+    if (!task) return false;
+    auto saved = std::make_shared<std::array<std::uint8_t, 16>>();
+    m.copy_out(task + 0x70u, std::span<std::uint8_t>(saved->data(), 16));
+    std::uint32_t fov_was;
+    std::memcpy(&fov_was, cam.data() + 0xF4u, 4);
+    m.store32(kCameraFov, fov_was);
+    const std::int16_t time = std::int16_t(m.load32(task + 0x78u) & 0xFFFFu);
+    m.store16(task + 0x78u, std::uint16_t(time + std::int16_t(clock_next - clock_was)));
+    kernel().call_guest(ctx, kSceneZoom, {task, 0, 0, 0}, [&rt, task, saved, then](AllegrexContext &c, std::uint32_t) {
+        g_fov_next = load_f(rt, kCameraFov);
+        g_fov_next_ok = true;
+        rt.memory().copy_in(task + 0x70u, std::span<const std::uint8_t>(saved->data(), 16));
+        then(c);
+    });
+    return true;
+}
+
 constexpr BootAddr kSoundListener = kBase + 0x4450D0 + 0xC80;
 constexpr std::uint32_t kSoundListenerSize = 0x14;
 void predict_camera(psprecomp::Runtime &rt, AllegrexContext &c) {
@@ -4341,9 +4383,14 @@ void predict_camera(psprecomp::Runtime &rt, AllegrexContext &c) {
             for (int k = 0; k < 3; k++) g_cam_next[v][k] = load_f(rt, kCamVecs[v] + std::uint32_t(k) * 4);
         for (int k = 0; k < 3; k++) g_up_next[k] = load_f(rt, kCameraUp + std::uint32_t(k) * 4);
         g_cam_next_ok = true;
-        rt.memory().copy_in(kCamera, std::span<const std::uint8_t>(cam->data(), kCameraSize));
-        rt.memory().copy_in(kSoundListener, std::span<const std::uint8_t>(cam->data() + kCameraSize, kSoundListenerSize));
-        hook_h2_extra(rt, ctx);
+        auto restore = [&rt, cam](AllegrexContext &c2) {
+            rt.memory().copy_in(kCamera, std::span<const std::uint8_t>(cam->data(), kCameraSize));
+            rt.memory().copy_in(kSoundListener, std::span<const std::uint8_t>(cam->data() + kCameraSize, kSoundListenerSize));
+            hook_h2_extra(rt, c2);
+        };
+        std::uint32_t clock_was;
+        std::memcpy(&clock_was, cam->data() + 0x2C0u, 4);
+        if (!predict_fov(rt, ctx, clock_was, *cam, restore)) restore(ctx);
     });
 }
 
@@ -5117,7 +5164,12 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     // Not across a cut (a step of 5 degrees or more, or one that is not part of a
     // ramp), nor when tick 2 moved it (the extra frame then has its own value).
     static const bool fov_on = fix_on("ALJIBAXC_FPS60_FOV");
-    if (interp_camera && fov_on && !cut_in_tick2 && load_f(rt, kCameraFov) == g_fov_now) {
+    if (interp_camera && fov_on && !cut_in_tick2 && load_f(rt, kCameraFov) == g_fov_now && g_fov_next_ok && g_fov_trusted &&
+        std::fabs(g_fov_next - g_fov_now) < 0.09f) {
+        // FOV_EXACT: half way to the zoom's next value (predict_fov).
+        jstore_f(rt, kCameraFov, g_fov_now + 0.5f * (g_fov_next - g_fov_now));
+        if (ftf) ft("  field of view %.6f -> %.6f (exact)\n", double(g_fov_now), double(g_fov_now + 0.5f * (g_fov_next - g_fov_now)));
+    } else if (interp_camera && fov_on && !cut_in_tick2 && load_f(rt, kCameraFov) == g_fov_now) {
         const float d1 = g_fov_now - g_fov_prev, d2 = g_fov_prev - g_fov_prev2;
         if (d1 * d2 > 0.0f && std::fabs(d1) <= 2.0f * std::fabs(d2) && std::fabs(d1) < 0.09f && std::fabs(d2) < 0.09f) {
             const float next = std::clamp(2.0f * d1 - d2, std::min(0.0f, 2.0f * d1), std::max(0.0f, 2.0f * d1));
