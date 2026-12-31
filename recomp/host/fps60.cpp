@@ -3479,6 +3479,116 @@ bool phoenix_release(psprecomp::Runtime &rt, AllegrexContext &ctx, std::function
     return false;
 }
 
+// The green knight's iron ball (enemy 25, model e37, stage 5 area 77). Its +0x2A8 callback
+// 1C7940 moves the four points of the chain (actor +0x50, 12 bytes apart) in both ticks and
+// then makes joints 13 to 17 from them: tick 2 already holds the points half way. The pose
+// at half a step lost those joints, CODE_BONES put back tick 2's, which hang on tick 2's
+// hand, and BONE_LEARNED shifted single bones in the list: at a throw the chain hung loose
+// beside the hand for a picture (report_030 b172). Before the extra draw (undone with its
+// RAM) the callback runs once more on the half-pose hand with the moving parts switched off
+// (bits 3 to 5 of actor +0x8D, steps (0, 21.7778, 0) cancelling gravity, the ten link
+// shares at 2339E0 zero), so it only turns the points into joints; CODE_BONES leaves those
+// joints alone. Mean error of the chain 6.56 -> 4.21 in a scripted fight, real pictures
+// equal (DXC decomp FPS26, change 15). BONE_LEARNED, wrong in all 597 scored cases on
+// scenery of area 0, is off with it unless set. ALJIBAXC_FPS60_KNIGHT_CHAIN=0: off.
+constexpr BootAddr kEnemyVtable = kBase + 0x2EC608u, kChainCallback = kBase + 0x1C7940u, kChainShares = kBase + 0x2339E0u;
+bool knight_chain_on() {
+    static const bool on = fix_on("ALJIBAXC_FPS60_KNIGHT_CHAIN");
+    return on;
+}
+// Each living enemy 25 with its chain: the task (actor at +0x40).
+template <class F> void for_each_chain_knight(psprecomp::GuestMemory &m, F f) {
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x600u); ++i, t = m.load32(t + 4u)) {
+        const std::uint32_t a = t + 0x40u;
+        if (m.load32(t) != kEnemyVtable || m.load8(t + 0x30u) != 0x25u || m.load32(a + 0x2A8u) != kChainCallback ||
+            (m.load8(a + 0x8Du) & 0x80u) == 0u) continue;
+        f(t, a);
+    }
+}
+// The node addresses of joints 13 to 17 of every such knight (CODE_BONES leaves them alone).
+std::vector<std::uint32_t> chain_joint_nodes(psprecomp::Runtime &rt) {
+    std::vector<std::uint32_t> nodes;
+    if (!knight_chain_on()) return nodes;
+    auto &m = rt.memory();
+    for_each_chain_knight(m, [&](std::uint32_t, std::uint32_t a) {
+        const std::uint32_t obj = m.load32(a + 0xB4u);
+        if (!m.contains(obj, 0x44u)) return;
+        const std::uint32_t model = m.load32(obj + 0x40u);
+        if (!m.contains(model, 0x1Cu)) return;
+        const std::uint32_t table = m.load32(model + 0x18u);
+        if (!m.contains(table, 18u * 4u)) return;
+        for (std::uint32_t k = 13u; k < 18u; ++k) nodes.push_back(m.load32(table + k * 4u));
+    });
+    return nodes;
+}
+bool chain_step(psprecomp::Runtime &rt, AllegrexContext &ctx, std::function<void(AllegrexContext &)> then) {
+    if (!knight_chain_on()) return false;
+    auto &m = rt.memory();
+    auto calls = std::make_shared<std::vector<Call>>();
+    for_each_chain_knight(m, [&](std::uint32_t, std::uint32_t a) {
+        const std::uint32_t s = a + 0x10u;
+        jstore32(m, s + 0x7Cu, m.load32(s + 0x7Cu) | 0x3800u);
+        for (std::uint32_t k = 0; k < 4u; ++k) {
+            jstore32(m, s + 0x40u + k * 12u, 0u);
+            jstore32(m, s + 0x44u + k * 12u, 0x41AE38E4u);   // 21.7778
+            jstore32(m, s + 0x48u + k * 12u, 0u);
+        }
+        for (std::uint32_t k = 0; k < 10u; ++k) jstore32(m, kChainShares + k * 4u, 0u);
+        calls->push_back({kChainCallback, {a, m.load32(a + 4u), s, a + 8u}});
+    });
+    if (calls->empty()) return false;
+    chain(ctx, calls, 0, 0, [then](AllegrexContext &c, std::uint32_t) { then(c); });
+    return true;
+}
+
+// The feathers of a dying crow (TaskExEfCrowWing, vtable 2ED004; enemies 09 and 3E). Its tick
+// 1CD260 steps in phase 0 only, and its draw 1CD5C8 makes every feather's matrix from the
+// task. Before the extra draw (undone with its RAM) the tick runs once more with 2EE488 at 0,
+// and the six places (x and y at +0x40, 0x10 apart) and angles (+0x298..+0x2AC) are put half
+// way between before and after; its counters stay. The matrix pass then leaves these
+// feathers as drawn. FEATHERS' history knew neither the start of the task nor the turn at
+// step 10: mean error 0.46 -> 0.01 (DXC decomp FPS27, change 16). Not in sessions 0, 3, 6
+// and 10 (black screens, pause, leaving). ALJIBAXC_FPS60_FEATHER_STEP=0: off.
+constexpr BootAddr kCrowWingVtable = kBase + 0x2ED004u, kCrowWingTick = kBase + 0x1CD260u;
+bool g_feathers_stepped = false;   // the feathers of this extra frame are the game's own
+bool feather_step(psprecomp::Runtime &rt, AllegrexContext &ctx, std::function<void(AllegrexContext &)> then) {
+    g_feathers_stepped = false;
+    static const bool on = fix_on("ALJIBAXC_FPS60_FEATHER_STEP");
+    if (!on) return false;
+    auto &m = rt.memory();
+    const std::uint32_t session = m.load32(kGamePhase);
+    if (session == 0u || session == 3u || session == 6u || session == 10u) return false;
+    struct Half { std::uint32_t at, was; };
+    auto calls = std::make_shared<std::vector<Call>>();
+    auto halves = std::make_shared<std::vector<Half>>();
+    auto counts = std::make_shared<std::vector<Half>>();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x540u); ++i, t = m.load32(t + 4u)) {
+        if (m.load32(t) != kCrowWingVtable || (m.load32(t + 0x14u) & 2u)) continue;
+        for (std::uint32_t o = 0x40u; o < 0xA0u; o += 4u) if (o % 16u < 8u) halves->push_back({t + o, m.load32(t + o)});
+        for (std::uint32_t o = 0x298u; o < 0x2B0u; o += 4u) halves->push_back({t + o, m.load32(t + o)});
+        for (std::uint32_t o = 0x40u; o < 0x2D0u; o += 4u) journal(m, t + o);
+        counts->push_back({t + 0x2C8u, m.load32(t + 0x2C8u)});
+        counts->push_back({t + 0x2CCu, m.load32(t + 0x2CCu)});
+        if (m.load32(t + 0x2CCu) == 1u && m.load32(t + 0x2C8u) == 59u) m.store32(t + 0x2C8u, 58u);  // its last step must not end the task here
+        calls->push_back({kCrowWingTick, {t, 0, 0, 0}});
+    }
+    if (calls->empty()) return false;
+    g_feathers_stepped = true;
+    const std::uint32_t phase = m.load32(kFrameSubstep);
+    jstore32(m, kFrameSubstep, 0u);
+    chain(ctx, calls, 0, 0, [&rt, halves, counts, phase, then](AllegrexContext &c, std::uint32_t) {
+        auto &mm = rt.memory();
+        for (const Half &h : *halves)
+            mm.store32(h.at, std::bit_cast<std::uint32_t>(0.5f * (std::bit_cast<float>(h.was) + std::bit_cast<float>(mm.load32(h.at)))));
+        for (const Half &h : *counts) mm.store32(h.at, h.was);
+        mm.store32(kFrameSubstep, phase);
+        then(c);
+    });
+    return true;
+}
+
 // Maria's Cardinal Item Crash (TaskSubWeapon, +0x44 = 9; its update is 0x114EE8): the
 // Phoenix's actor (data +0x50) while it flies in or out (state, data +0x2FD: 1, 5, 12, 13,
 // 14). There its place follows a timer (+0x2F8) that is counted down only when
@@ -4352,6 +4462,68 @@ std::uint32_t group_owner(psprecomp::GuestMemory &m, std::uint32_t head) {
     return m.load32(own ? head - 0x24u : head + 0x4ACu);
 }
 
+// Effects by the game's own step (DXC decomp FPS35, change 17). The effect manager (pointer at
+// 2EF620) steps 192 components (3B3430, 0x4D0 bytes; in use when the word at 3ED030 + 4 n is
+// set) in two groups: group 1 (byte 3ED338 + n is 1) moves in tick 2, group 0 not. Each holds
+// up to eight entries of 0x90 bytes from +0x50; its definition (manager +0x144, 184 bytes,
+// index in the high half of +0x44) gives their count (byte +0), whether they move (+1 zero),
+// grow (+0x99, 1 to 5) and turn (+0x98, 1 or 3). The extra frame takes group 1 from this real
+// frame (g_anim_now) and group 0 as it is, and puts every live entry half its own step on
+// (the speed table 3B2A90 by +0x4F): place by velocity, size by growth, angle by spin. An
+// entry waiting (age below 0) or ending within the step stays. One rule for what PARTICLES,
+// its PARTICLE_ switches, LAST_AGE, HIT_BURST, OWNER_FAR, JUMP_SPLASH and the age clocks of
+// ANIM did: whip flames 0.320 -> 0.318 of the points over a quarter of their way off, Holy Water
+// 0.218 -> 0.199, Shaft's fireball 0.527 -> 0.505. Not yet: the test whether tick 2 called
+// 0317F8, and 0333F4 for the seven definitions that turn round their origin.
+// ALJIBAXC_FPS60_PARTICLE_STEP=0: the earlier particle passes.
+constexpr BootAddr kEffectManager = kBase + 0x2EF620u, kComponents = kBase + 0x3B3430u, kComponentUsed = kBase + 0x3ED030u;
+constexpr BootAddr kComponentGroup = kBase + 0x3ED338u, kEffectSpeeds = kBase + 0x3B2A90u;
+constexpr std::uint32_t kComponentCount = 192u, kComponentSize = 0x4D0u;
+bool particle_step_on() {
+    static const bool on = fix_on("ALJIBAXC_FPS60_PARTICLE_STEP");
+    return on;
+}
+// The age clock (+0x70) of an entry of a component: left to particle_step.
+bool entry_age(std::uint32_t clock) {
+    const std::uint32_t first = std::uint32_t(kComponents) + 0x50u + 0x70u;
+    if (clock < first || clock >= std::uint32_t(kComponents) + kComponentCount * kComponentSize) return false;
+    const std::uint32_t off = (clock - 0x70u - std::uint32_t(kComponents)) % kComponentSize;
+    return off >= 0x50u && (off - 0x50u) % 0x90u == 0u && (off - 0x50u) / 0x90u < 8u;
+}
+void particle_step(psprecomp::Runtime &rt) {
+    if (!particle_step_on() || g_hold_cut || g_after_cut_frame || g_anim_now.size() * 4u != kAnimHi - kAnimLo) return;
+    auto &m = rt.memory();
+    const std::uint32_t manager = m.load32(kEffectManager);
+    if (!m.contains(manager, 0x150u)) return;
+    const std::uint32_t table = m.load32(manager + 0x144u), current = m.load32(manager + 0x148u) & 0xFFu;
+    const auto then = [](std::uint32_t at) { return std::bit_cast<std::uint32_t>(g_anim_now[(at - kAnimLo) / 4u]); };
+    if (g_anim_prev.size() != g_anim_now.size()) return;
+    const auto stepped = [](std::uint32_t at) { const std::size_t i = (at - kAnimLo) / 4u; return g_anim_now[i] != g_anim_prev[i]; };
+    for (std::uint32_t slot = 0; slot < kComponentCount; ++slot) {
+        const std::uint32_t c = kComponents + slot * kComponentSize, used = kComponentUsed + slot * 4u;
+        if (!m.load32(used) || m.load8(c + 0x4Au) != current || (m.load8(c + 0x4Bu) & 1u)) continue;
+        const bool late = m.load8(kComponentGroup + slot) == 1u;
+        if (late && (!then(used) || then(c + 0x44u) != m.load32(c + 0x44u) || then(c) != m.load32(c) || then(c + 0xCu) != m.load32(c + 0xCu))) continue;
+        const std::uint32_t d = table + (m.load32(c + 0x44u) >> 16) * 184u;
+        if (!m.contains(d, 184u)) continue;
+        const float half = load_f(rt, kEffectSpeeds + m.load8(c + 0x4Fu) * 4u) * 0.5f;
+        const std::uint8_t grow = m.load8(d + 0x99u), turn = m.load8(d + 0x98u), count = std::min<std::uint8_t>(m.load8(d), 8u);
+        for (std::uint32_t e = c + 0x50u, n = count; n--; e += 0x90u) {
+            if (late) for (std::uint32_t k = 0; k < 0x90u; k += 4u) jstore32(m, e + k, then(e + k));
+            const float age = load_f(rt, e + 0x70u);
+            if (!(age >= 0.0f) || int(age + 2.0f * half) >= int(std::int16_t(m.load32(e + 0x74u) & 0xFFFFu))) continue;
+            // Only an entry the game stepped since the real frame before: in a pause the speeds
+            // stay set while nothing moves, and the half step made the fire shake (report_059).
+            if (!stepped(e + 0x70u)) continue;
+            const auto add = [&](std::uint32_t to, std::uint32_t by) { jstore_f(rt, e + to, load_f(rt, e + to) + load_f(rt, e + by) * half); };
+            if (m.load8(d + 1u) == 0u) for (std::uint32_t k = 0; k < 12u; k += 4u) if (k != 8u || !(m.load8(c + 0x4Bu) & 2u)) add(k, 0x10u + k);
+            if (grow > 0u && grow < 6u) for (std::uint32_t k = 0; k < 12u; k += 4u) add(0x30u + k, 0x40u + k);
+            if (turn == 1u) add(0x58u, 0x68u);
+            if (turn == 3u) for (std::uint32_t k = 0; k < 12u; k += 4u) add(0x50u + k, 0x60u + k);
+        }
+    }
+}
+
 // The extra frame, once RAM is saved (and the camera's next place known).
 void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     OverheadTimer extra_timer;
@@ -4457,6 +4629,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         for (std::size_t i = 0; i < g_anim_now.size(); i++)
             if (g_anim_now[i] - g_anim_prev[i] == 1.0f && std::fabs(g_anim_now[i]) < 1e6f) {
                 const std::uint32_t clock = kAnimLo + std::uint32_t(i) * 4;
+                if (particle_step_on() && entry_age(clock)) continue;   // an effect entry: particle_step moves it, its age stays
                 jstore_f(rt, clock, g_anim_now[i] + anim_step);
                 if (!interp_particles || i < 0x70u / 4 || clock + 0x20u > kAnimHi) continue;
                 // The splash of Maria's double jump: records with +0x74 = 0x080000NN and +0x78 =
@@ -4987,6 +5160,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     place_item_cross(rt);
     place_item_notes(rt);
     place_phoenix_fireballs(rt);
+    particle_step(rt);
     for (const CamFollower &f : g_cam_followers) jstore_f(rt, f.at, f.value + g_cam_drawn_step[f.axis]);
     if (g_hold_cut || g_after_cut_frame) g_cut_v = kernel().vcount();
     if (cut_in_tick2) {                                       // every camera vector back to tick 1's
@@ -5170,7 +5344,11 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 ctx2.pc = kTrampH2;                                // continue game_frame at H2
             });
         };
-        if (!phoenix_release(rt, ctx, go)) go(ctx);               // Maria let go by the Phoenix, then the draw
+        // Before the draw, each only when it has something to do: the crow feathers' half step,
+        // the knight's chain made into joints, Maria let go by the Phoenix.
+        std::function<void(AllegrexContext &)> release = [&rt, go](AllegrexContext &c) { if (!phoenix_release(rt, c, go)) go(c); };
+        std::function<void(AllegrexContext &)> knight = [&rt, release](AllegrexContext &c) { if (!chain_step(rt, c, release)) release(c); };
+        if (!feather_step(rt, ctx, knight)) knight(ctx);
     };
     static const bool code_bones = fix_on("ALJIBAXC_FPS60_CODE_BONES");
     auto snaps = std::make_shared<std::vector<NodeSnap>>();
@@ -5366,8 +5544,10 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
             }
             g_ahead_list.clear();
         }
+        // The knight's chain joints keep the half pose: chain_step makes them from it (KNIGHT_CHAIN).
+        const std::vector<std::uint32_t> chain_nodes = chain_joint_nodes(rt);
         for (const NodeSnap &n : *snaps) {
-            if (!n.code) continue;
+            if (!n.code || std::find(chain_nodes.begin(), chain_nodes.end(), n.node) != chain_nodes.end()) continue;
             ++code;
             std::array<std::uint8_t, kNodeHi - kNodeLo> out = n.bytes;
             auto prev = g_node_prev.find(n.node);
@@ -6243,7 +6423,9 @@ void fps60_bone_block(std::uint32_t index, const std::uint32_t *in, std::uint32_
     last_v = v;
     if (n == 0u || index + n > 65536u) return;
     if (index + n > words.size()) words.resize(index + n);
-    static const bool learned_on = fix_on("ALJIBAXC_FPS60_BONE_LEARNED");
+    // Off with the knight's chain step (KNIGHT_CHAIN) unless set: see chain_step.
+    static const bool learned_on = std::getenv("ALJIBAXC_FPS60_BONE_LEARNED") ? fix_on("ALJIBAXC_FPS60_BONE_LEARNED")
+                                                                              : corrections_on() && !knight_chain_on();
     const bool learns = learned_on && n == 12u && fps60_bone_keyed();   // needs the same bone each frame
     static const bool at_centre = fix_on("ALJIBAXC_FPS60_BONE_PIVOT");
     const float *const centre = at_centre ? pivot : nullptr;
@@ -6777,6 +6959,12 @@ void fps60_matrix_block(int kind, std::uint32_t index, const std::uint32_t *in, 
                         const float *centre) {
     static const bool on = fix_on("ALJIBAXC_FPS60_MATRICES");
     for (unsigned k = 0; k < n; ++k) out[k] = in[k] & 0xFFFFFFu;
+    // A crow feather that feather_step put half way: the game drew it there, left as drawn.
+    // (Its world matrix: no bone matrices of an earlier model's follow it.)
+    if (extra_list && g_feathers_stepped && kind == 0 && n == 12u && feather_of(out, kernel().vcount() * 2u + 1u)) {
+        g_hold_bones = false; g_late_bones = false; g_late_world = nullptr; g_late_hold = false;
+        return;
+    }
     if (kind == 0 && n == 12u) {   // a held model's world matrix: its bone matrices follow (hold_off_path_models)
         g_hold_bones = false;
         g_late_bones = false;
@@ -6862,7 +7050,7 @@ void fps60_matrix_block(int kind, std::uint32_t index, const std::uint32_t *in, 
     auto &words = g_mat_words[kind];
     if (index + n > words.size()) words.resize(index + n);
     static const bool feathers_on = fix_on("ALJIBAXC_FPS60_FEATHERS");
-    std::uint32_t feather = feathers_on && kind == 0 ? feather_of(out, v) : 0u;
+    std::uint32_t feather = feathers_on && kind == 0 ? feather_of(out, v * 2u + (extra_list ? 1u : 0u)) : 0u;
     if (!feather && kind == 0) feather = glyph_of(out, extra_list);   // a history of its own, too
     BoneWord *const hist = feather ? g_feather_words[feather].data() : words.data() + index;
     if (!extra_list) {
