@@ -3533,14 +3533,83 @@ std::vector<std::uint32_t> chain_joint_nodes(psprecomp::Runtime &rt) {
 // model's nodes as posed. Those that keep values (hanging points, trails, timers: a third call
 // moves them too far) stay on the old path, as does enemy 25 (KNIGHT_CHAIN).
 // ALJIBAXC_FPS60_BEND_CALLBACKS=0: off.
-constexpr std::uint32_t kBendCallbacks[] = {
-    0x0BA608u,   // enemies 0C, 3F, 45, 46: a joint turned in both ticks
-    0x0D1440u,   // kinds 05, 10
-    0x0D1B50u,   // kinds 06, 11
-    0x203C9Cu,   // kind 27: bone 3 moved, phase 0 only
+// Those that keep values from call to call get them back first (FPS29, "What the callbacks
+// keep"): saved at H1, after tick 1 and before tick 2's call, and put back before the extra
+// call, so it repeats tick 2's step on the half pose (BEND_STATEFUL; =0: such callbacks keep the
+// old path). Offsets are from the work block, enemy +0x10. Kind 31 bends in phase 0 only and
+// leaves its bones alone while its last angle (work +0x50) equals its target (+0x4C): it gets
+// the angle from the end of the frame before, as tick 1's call found it. Enemy 07 (counters of
+// unknown size), enemy 0F (a second callback, +0x2B0) and enemy 25 (KNIGHT_CHAIN) stay out.
+struct BendRange { std::uint32_t at, size; bool absolute; };
+struct BendSpec { std::uint32_t callback; std::array<BendRange, 2> keep; bool angle31; };
+constexpr BendSpec kBendCallbacks[] = {
+    {0x0BA608u, {}, false},                                  // enemies 0C, 3F, 45, 46: a joint turned in both ticks
+    {0x0D1440u, {}, false},                                  // kinds 05, 10
+    {0x0D1B50u, {}, false},                                  // kinds 06, 11
+    {0x203C9Cu, {}, false},                                  // kind 27: bone 3 moved, phase 0 only
+    {0x1074BCu, {}, false},                                  // boss part 07: a chain turned by a wave, phase 0
+    {0x18EF38u, {}, false},                                  // boss part 0B: bone 6 toward the player, phase 0
+    {0x1D5D7Cu, {}, false},                                  // kind 70: four bones, phase 0
+    {0x1FC94Cu, {}, false},                                  // kind 7F: bone 3 turned, phase 0
+    {0x1E9420u, {}, false},                                  // boss parts 14 to 17 (area 88), both ticks
+    {0x213AE0u, {}, false},                                  // boss part 1F: sets mask 400, the same each call
+    {0x093104u, {{{0x08u, 0x18u, false}}}, false},          // enemy 00: six times at work +8
+    {0x067B20u, {{{0x08u, 0x18u, false}}}, false},          // enemy 01
+    {0x093AB0u, {{{0x08u, 0x18u, false}}}, false},          // enemy 02
+    {0x0AC2CCu, {{{0x08u, 0x10u, false}}}, false},          // enemy 05: four times
+    {0x19C6BCu, {{{0x14u, 0x20u, false}}}, false},          // enemy 1B: eight angles at work +0x14
+    {0x0B5C78u, {{{0x10u, 0x04u, false}, {0x484D00u, 0xE10u, true}}}, false},   // boss part 02: its time, the trail of 100 places
+    {0x1754ECu, {{{0x08u, 0x28u, false}, {0x30u, 0x28u, false}}}, false},       // kind 0E: five hanging points, their speeds
+    {0x1C2AB8u, {{{0x08u, 0x18u, false}, {0x30u, 0x18u, false}}}, false},       // kind 2F: three hanging points, their speeds
+    {0x1D18CCu, {}, true},                                   // kind 31: a wheel, phase 0
 };
 struct BendJob { std::uint32_t enemy, callback, model; };
 std::vector<BendJob> g_bend_jobs;     // this extra frame's, found when its poses are final
+std::unordered_map<std::uint32_t, std::vector<std::uint8_t>> g_bend_saved;   // enemy -> its kept values at H1
+std::unordered_map<std::uint32_t, std::uint32_t> g_angle31_now, g_angle31_before;   // kind 31: work +0x50 at the end of a frame
+const BendSpec *bend_spec(std::uint32_t callback) {
+    for (const BendSpec &b : kBendCallbacks) if (callback == std::uint32_t(kBase + b.callback)) return &b;
+    return nullptr;
+}
+bool bend_keeps(const BendSpec &b) { return b.keep[0].size != 0u || b.angle31; }
+bool bend_stateful_on() {
+    static const bool on = fix_on("ALJIBAXC_FPS60_BEND_STATEFUL");
+    return on;
+}
+// At H1 of a real frame (after tick 1): the kept values; kind 31's angle moves on a frame.
+void note_bend_h1(psprecomp::Runtime &rt) {
+    g_bend_saved.clear();
+    g_angle31_before.swap(g_angle31_now);
+    g_angle31_now.clear();
+    if (!fix_on("ALJIBAXC_FPS60_BEND_CALLBACKS") || !bend_stateful_on()) return;
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x400u); ++i, t = m.load32(t + 4u)) {
+        const std::uint32_t a = t + 0x40u;
+        const BendSpec *b = bend_spec(m.load32(a + 0x2A8u));
+        if (!b || b->keep[0].size == 0u) continue;
+        std::vector<std::uint8_t> bytes;
+        for (const BendRange &r : b->keep) {
+            if (r.size == 0u) continue;
+            const std::uint32_t at = r.absolute ? std::uint32_t(kBase + r.at) : a + 0x10u + r.at;
+            const std::size_t n = bytes.size();
+            bytes.resize(n + r.size);
+            m.copy_out(at, std::span<std::uint8_t>(bytes.data() + n, r.size));
+        }
+        g_bend_saved[a] = std::move(bytes);
+    }
+}
+// At H2 (after tick 2): kind 31's angle, which tick 1 of the next frame will find.
+void note_bend_h2(psprecomp::Runtime &rt) {
+    if (!fix_on("ALJIBAXC_FPS60_BEND_CALLBACKS") || !bend_stateful_on()) return;
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x400u); ++i, t = m.load32(t + 4u)) {
+        const std::uint32_t a = t + 0x40u;
+        const BendSpec *b = bend_spec(m.load32(a + 0x2A8u));
+        if (b && b->angle31) g_angle31_now[a] = m.load32(a + 0x10u + 0x50u);
+    }
+}
 void collect_bend_jobs(psprecomp::Runtime &rt, const std::vector<std::pair<std::uint32_t, float>> &reposed) {
     g_bend_jobs.clear();
     static const bool on = fix_on("ALJIBAXC_FPS60_BEND_CALLBACKS");
@@ -3549,9 +3618,12 @@ void collect_bend_jobs(psprecomp::Runtime &rt, const std::vector<std::pair<std::
     std::uint32_t t = m.load32(kRingTasks);
     for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x400u); ++i, t = m.load32(t + 4u)) {
         const std::uint32_t a = t + 0x40u, cb = m.load32(a + 0x2A8u);
-        bool listed = false;
-        for (const std::uint32_t k : kBendCallbacks) listed |= cb == std::uint32_t(kBase + k);
-        if (!listed) continue;
+        const BendSpec *b = bend_spec(cb);
+        if (!b) continue;
+        if (bend_keeps(*b)) {                                   // only with its values from before tick 2's call
+            if (!bend_stateful_on()) continue;
+            if (b->angle31 ? !g_angle31_before.count(a) : !g_bend_saved.count(a)) continue;
+        }
         const std::uint32_t obj = m.load32(a + 0xB4u);
         if (!m.contains(obj, 0x44u)) continue;
         const std::uint32_t model = m.load32(obj + 0x40u);
@@ -3565,7 +3637,24 @@ bool bend_step(psprecomp::Runtime &rt, AllegrexContext &ctx, std::function<void(
     if (g_bend_jobs.empty()) return false;
     auto &m = rt.memory();
     auto calls = std::make_shared<std::vector<Call>>();
-    for (const BendJob &j : g_bend_jobs) calls->push_back({j.callback, {j.enemy, m.load32(j.enemy + 4u), j.enemy + 0x10u, j.enemy + 8u}});
+    for (const BendJob &j : g_bend_jobs) {
+        const BendSpec *b = bend_spec(j.callback);
+        if (b && b->angle31) jstore32(m, j.enemy + 0x10u + 0x50u, g_angle31_before[j.enemy]);
+        if (b && b->keep[0].size) {
+            const std::vector<std::uint8_t> &bytes = g_bend_saved[j.enemy];
+            std::size_t n = 0;
+            for (const BendRange &r : b->keep) {
+                if (r.size == 0u || n + r.size > bytes.size()) continue;
+                const std::uint32_t at = r.absolute ? std::uint32_t(kBase + r.at) : j.enemy + 0x10u + r.at;
+                for (std::uint32_t k = 0; k < r.size; k += 4u) {
+                    std::uint32_t w; std::memcpy(&w, bytes.data() + n + k, 4);
+                    jstore32(m, at + k, w);
+                }
+                n += r.size;
+            }
+        }
+        calls->push_back({j.callback, {j.enemy, m.load32(j.enemy + 4u), j.enemy + 0x10u, j.enemy + 8u}});
+    }
     const std::uint32_t phase = m.load32(kFrameSubstep);
     jstore32(m, kFrameSubstep, 0u);
     chain(ctx, calls, 0, 0, [&rt, phase, then](AllegrexContext &c, std::uint32_t) {
@@ -4119,6 +4208,7 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         rt.memory().copy_out(kAnimLo, std::span<std::uint8_t>(reinterpret_cast<std::uint8_t *>(g_anim_now.data()), n * 4));
         snapshot_real_nodes(rt);
         note_late_places(rt, g_late_real, true);
+        note_bend_h1(rt);                                       // values the bone callbacks keep (BEND_STATEFUL)
         static const bool trace_hit = std::getenv("ALJIBAXC_TRACE_HITBOXES") != nullptr;   // the game's hit box pools, to learn their layout
         if (trace_hit)
             if (std::FILE *const ftf = frame_trace()) {
@@ -4645,6 +4735,7 @@ void particle_step(psprecomp::Runtime &rt) {
 void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     OverheadTimer extra_timer;
     scenes::at(rt.memory().load32(kStage), rt.memory().load32(kStageArea), kernel().vcount());
+    note_bend_h2(rt);                                           // before the extra frame changes RAM
     health_bars_half(rt);
     // Active pool clocks (advanced by exactly 1.0 since the previous real frame) read
     // half way to their next value. ALJIBAXC_FPS60_ANIM=0 turns this off (diagnostics).
