@@ -187,58 +187,13 @@ bool blendable(const float *a, const float *b) {
     return true;
 }
 }  // namespace
-namespace { SoftGe *g_instance = nullptr; bool g_drew_3d = false; }
+namespace { bool g_drew_3d = false; }
 bool renderer_drew_3d_since_last_query() { const bool r = g_drew_3d; g_drew_3d = false; return r; }
 void note_drew_3d() { g_drew_3d = true; }
 namespace { std::function<void(int)> g_role_listener; }
 void set_frame_role_listener(std::function<void(int)> listener) { g_role_listener = std::move(listener); }
 void set_frame_role(int role) {
-    if (g_instance) g_instance->on_role(role);
     if (g_role_listener) g_role_listener(role);
-}
-
-void SoftGe::on_role(int role) {
-    flush();
-    role_ = role;
-    if (role == 1) {
-        ov_states_.clear(); ov_jobs_.clear(); ov_tex_.clear();
-        // previous real frame's records, in the order the extra frame matched them
-        pose_prev_a_.clear();
-        for (const auto &b : pose_b_pre_) {
-            for (const auto &a : pose_a_)
-                if (a.key.vaddr == b.key.vaddr && a.key.iaddr == b.key.iaddr && a.key.vtype == b.key.vtype && a.key.count == b.key.count) { pose_prev_a_.push_back(a); break; }
-        }
-        pose_a_.clear(); pose_check_cursor_ = 0;
-    }
-    if (role == 2) {
-        extra_2d_ = 0; extra_done_ = false; extra_fb_seen_ = false;
-        pose_cursor_ = 0; pose_blended_ = 0; pose_changed_ = 0; pose_skinned_ = 0;
-        trace_prediction(); pose_b_pre_.clear(); pose_checked_ = pose_predicted_ok_ = 0;
-    }
-}
-
-void SoftGe::record_overlay() {
-    std::vector<std::pair<const std::uint32_t *, std::size_t>> seen;   // texture copies made this frame
-    for (const Job &j : jobs_) {
-        const DrawState &S = states_[j.state];
-        if (!((S.R[0x12] >> 23) & 1)) {                          // a 3D draw: the 2D layer starts again
-            ov_states_.clear(); ov_jobs_.clear(); ov_tex_.clear(); seen.clear();
-            continue;
-        }
-        DrawState c = S;
-        if (S.texp && S.tw > 0 && S.th > 0) {
-            std::size_t k = 0;
-            for (; k < seen.size() && seen[k].first != S.texp; k++) {}
-            if (k == seen.size()) {
-                ov_tex_.emplace_back(S.texp, S.texp + std::size_t(S.tw) * std::size_t(S.th));
-                seen.push_back({S.texp, ov_tex_.size() - 1});
-            }
-            c.texp = ov_tex_[seen[k].second].data();
-        }
-        ov_states_.push_back(c);
-        Job o = j; o.state = std::uint32_t(ov_states_.size() - 1);
-        ov_jobs_.push_back(o);
-    }
 }
 
 void SoftGe::push_job(const Job &j) {
@@ -272,16 +227,6 @@ bool SoftGe::vram_written_since(std::uint32_t base, std::uint32_t stride, std::u
         if (wlo < hi && lo < whi) return true;                      // other layout: byte ranges
     }
     return false;
-}
-
-void SoftGe::trace_prediction() {
-    static const bool on = std::getenv("ALJIBAXC_TRACE_POSE") != nullptr;
-    static unsigned n = 0;
-    auto median = [](std::vector<float> v) { if (v.empty()) return 0.0f; std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end()); return v[v.size() / 2]; };
-    if (on && pose_checked_ && ++n % 15 == 0)
-        std::fprintf(stderr, "[pose] next-pose check: %u parts; median bone change: counter+1 effect %.4f | real frame-to-frame %.4f | prediction error %.4f\n",
-                     pose_checked_, double(median(d_effect_)), double(median(d_step_)), double(median(d_error_)));
-    d_effect_.clear(); d_step_.clear(); d_error_.clear();
 }
 
 void SoftGe::interp_list_start() {
@@ -356,31 +301,7 @@ void SoftGe::read_fb(std::uint32_t fb, std::uint32_t width, std::uint32_t fmt, s
     }
 }
 
-void SoftGe::trace_pose() {
-    static const bool on = std::getenv("ALJIBAXC_TRACE_POSE") != nullptr;
-    static unsigned n = 0;
-    if (on && ++n % 15 == 0)
-        std::fprintf(stderr, "[pose] extra frame: %u skinned draws, %u matched, %u with a different pose (real frame had %zu)\n",
-                     pose_skinned_, pose_blended_, pose_changed_, pose_a_.size());
-}
-
-void SoftGe::finish_extra_frame() {
-    if (extra_done_) return;
-    extra_done_ = true;
-    if (!hud_carry_) return;
-    static const bool trace = std::getenv("ALJIBAXC_TRACE_HUD") != nullptr;
-    if (trace) std::fprintf(stderr, "[hud] extra frame: own trailing 2D %u, kept HUD layer %zu, fb %08X\n", extra_2d_, ov_jobs_.size(), extra_fb_[0]);
-    if (extra_2d_ >= ov_jobs_.size() || ov_jobs_.empty() || !extra_fb_seen_) return;   // it has its own HUD
-    // Re-target the real frame's 2D draws to the extra frame's buffer and draw them.
-    for (auto &st : ov_states_) { st.R[0x9C] = extra_fb_[0]; st.R[0x9D] = extra_fb_[1]; }
-    std::swap(states_, ov_states_); std::swap(jobs_, ov_jobs_);
-    flush();                                                       // draws, then clears jobs_/states_
-    std::swap(states_, ov_states_);
-    ov_jobs_.clear(); ov_states_.clear();
-}
-
 SoftGe::SoftGe(psprecomp::Runtime &rt) : rt_(rt) {
-    g_instance = this;
     for (auto &b : bones_) { b[0] = b[4] = b[8] = 1; }
     reg_[0x42] = std::bit_cast<std::uint32_t>(240.0f) >> 8; reg_[0x43] = std::bit_cast<std::uint32_t>(-136.0f) >> 8;
     reg_[0xD5] = (271u << 10) | 479u;
@@ -663,65 +584,6 @@ void SoftGe::prim(std::uint32_t type, std::uint32_t count) {
             std::memcpy(g.proj_, p, sizeof(float) * 16); std::memcpy(g.bones_, b, sizeof(float) * 96);
         }
     } restore_interp{*this, ix_blended, ix_world, ix_view, ix_proj, ix_bones};
-    // Pose blending (see ge_soft.hpp): record in a real frame, blend in the extra one.
-    float saved_bones[8][12], saved_world[12];
-    bool bones_blended = false;
-    if (L.wt && role_ == 1) {
-        PoseRec r{{vaddr_, iaddr_, reg_[0x12], count}, {}, {}};
-        std::memcpy(r.bones, bones_, sizeof bones_);
-        std::memcpy(r.world, world_, sizeof r.world);
-        pose_a_.push_back(r);
-        // Diagnostics: is the pose predicted for the last extra frame this real frame's pose?
-        for (std::size_t i = pose_check_cursor_, end = std::min(pose_b_pre_.size(), pose_check_cursor_ + 256); i < end; i++) {
-            const PoseKey &b = pose_b_pre_[i].key;
-            if (b.vaddr != r.key.vaddr || b.iaddr != r.key.iaddr || b.vtype != r.key.vtype || b.count != r.key.count) continue;
-            pose_check_cursor_ = i + 1;
-            ++pose_checked_;
-            const int nw = int(((r.key.vtype >> 14) & 7) + 1);
-            float md = 0, ms = 0;
-            for (int bb = 0; bb < nw; bb++) for (int e = 0; e < 12; e++) md = std::max(md, std::fabs(pose_b_pre_[i].bones[bb][e] - r.bones[bb][e]));
-            if (md < 1e-3f) ++pose_predicted_ok_;
-            d_error_.push_back(md);
-            if (i < pose_prev_a_.size()) {
-                for (int bb = 0; bb < nw; bb++) for (int e = 0; e < 12; e++) ms = std::max(ms, std::fabs(pose_prev_a_[i].bones[bb][e] - r.bones[bb][e]));
-                d_step_.push_back(ms);
-            }
-            break;
-        }
-    } else if (L.wt && role_ == 2 && !pose_a_.empty()) {
-        ++pose_skinned_;
-        const PoseKey k{vaddr_, iaddr_, reg_[0x12], count};
-        for (std::size_t i = pose_cursor_, end = std::min(pose_a_.size(), pose_cursor_ + 256); i < end; i++) {
-            const PoseKey &a = pose_a_[i].key;
-            if (a.vaddr != k.vaddr || a.iaddr != k.iaddr || a.vtype != k.vtype || a.count != k.count) continue;
-            std::memcpy(saved_bones, bones_, sizeof bones_);
-            std::memcpy(saved_world, world_, sizeof saved_world);
-            {   // diagnostics: the predicted next pose, compared with the next real frame
-                PoseRec pr{k, {}, {}}; std::memcpy(pr.bones, bones_, sizeof bones_); pose_b_pre_.push_back(pr);
-                float md = 0;
-                for (int bb = 0; bb < L.nw; bb++) for (int e = 0; e < 12; e++) md = std::max(md, std::fabs(bones_[bb][e] - pose_a_[i].bones[bb][e]));
-                d_effect_.push_back(md);
-            }
-            if (std::memcmp(bones_, pose_a_[i].bones, sizeof bones_) != 0) ++pose_changed_;
-            for (int b = 0; b < 8; b++) {
-                float cur[12]; std::memcpy(cur, bones_[b], sizeof cur);
-                if (blendable(cur, pose_a_[i].bones[b])) blend_mat34(bones_[b], cur, pose_a_[i].bones[b], false);
-            }
-            // The body's rotation (world matrix) half way too; its position stays this frame's.
-            if (blendable(world_, pose_a_[i].world)) {
-                float cur[12]; std::memcpy(cur, world_, sizeof cur);
-                blend_mat34(world_, cur, pose_a_[i].world, true);
-            }
-            bones_blended = true;
-            pose_cursor_ = i + 1;
-            ++pose_blended_;
-            break;
-        }
-    }
-    struct RestoreBones {
-        bool on; float (*dst)[12]; float (*src)[12]; float *wdst; float *wsrc;
-        ~RestoreBones() { if (on) { std::memcpy(dst, src, sizeof(float) * 96); std::memcpy(wdst, wsrc, sizeof(float) * 12); } }
-    } restore_bones{bones_blended, bones_, saved_bones, world_, saved_world};
     std::vector<Vtx> v(count);
     std::uint32_t maxidx = 0;
     for (std::uint32_t i = 0; i < count; i++) {
@@ -1467,14 +1329,6 @@ void SoftGe::flush_async() {
     RowPool &pool = row_pool();
     if (!enabled || pool.size() == 0 || jobs_.empty() || std::getenv("ALJIBAXC_GPU_OLD")) { flush(); return; }
     wait_async();
-    if (role_ == 2) {
-        for (const Job &j : jobs_) {
-            const DrawState &S = states_[j.state];
-            if ((S.R[0x12] >> 23) & 1) ++extra_2d_;
-            else extra_2d_ = 0;
-            extra_fb_[0] = S.R[0x9C]; extra_fb_[1] = S.R[0x9D]; extra_fb_seen_ = true;
-        }
-    }
     auto batch = std::make_shared<std::pair<std::vector<DrawState>, std::vector<Job>>>();
     batch->first.swap(states_); batch->second.swap(jobs_);
     DrawState cur = batch->first[cur_state_];
@@ -1546,15 +1400,6 @@ void SoftGe::flush() {
         DrawState cur = states_[cur_state_];
         states_.clear(); states_.push_back(cur); cur_state_ = 0;
         return;
-    }
-    if (role_ == 1 && hud_carry_) record_overlay();
-    if (role_ == 2) {
-        for (const Job &j : jobs_) {
-            const DrawState &S = states_[j.state];
-            if ((S.R[0x12] >> 23) & 1) ++extra_2d_;
-            else extra_2d_ = 0;                                    // only the 2D after the last 3D counts
-            extra_fb_[0] = S.R[0x9C]; extra_fb_[1] = S.R[0x9D]; extra_fb_seen_ = true;
-        }
     }
     // Rasterization is render time; flushes inside prim() are already timed there.
     auto t0 = std::chrono::steady_clock::now();

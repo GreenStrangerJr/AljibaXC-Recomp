@@ -16,13 +16,10 @@
 
 namespace aljibaxc {
 extern int g_texture_filter;    // settings: 0 game, 1 nearest, 2 bilinear
-// 60 fps (fps60.cpp) tells the renderer which kind of frame the lists belong to:
-// 0 none, 1 a real (tick-1) frame, 2 the extra (tick-2) frame. A real frame's
-// trailing 2D layer (the 2D draws after its last 3D draw: the HUD) is kept; an
-// extra frame whose own trailing 2D layer is smaller (the game queues its HUD
-// once per frame, so the second draw can lack it) gets the kept one on top.
+// 60 fps (fps60.cpp) tells which kind of frame the lists belong to: 0 none,
+// 1 a real (tick-1) frame. Passed on to the listener.
 void set_frame_role(int role);
-// Also told every role (the Vulkan renderer's pose smoothing, yakumo_video.cpp).
+// The listener (the Vulkan renderer's pose trace, yakumo_video.cpp).
 void set_frame_role_listener(std::function<void(int)> listener);
 // Hybrid 60 fps: whether any 3D draw was recorded since the previous call (resets).
 bool renderer_drew_3d_since_last_query();
@@ -64,18 +61,13 @@ public:
     std::vector<std::uint8_t> save_state() const;
     void load_state(const std::vector<std::uint8_t> &s);
     void list_done() override {
-        if (role_ == 2 && hud_carry_) flush(); else flush_async();   // (the HUD carry-over needs the jobs here)
-        if (role_ == 2) { finish_extra_frame(); trace_pose(); role_ = 0; }
+        flush_async();
         tex_dirty_ = true; vram_valid_ = false; vram_writes_.clear();
         if (gpu_ && !replaying_) { flush(); gpu_->sync_all(rt_.memory()); }   // VRAM exact between lists
         if (list_open_ && !replaying_) interp_list_end();
     }
     void flush_async();
     void wait_async();
-    void trace_pose();
-    void on_role(int role);
-    unsigned pose_blended_count() const { return pose_blended_; }
-    std::size_t pose_records() const { return pose_a_.size(); }
 
 private:
     struct Vtx { float x, y, z, w, u, v, r, g, b, a; };
@@ -99,24 +91,9 @@ private:
     std::vector<Job> jobs_;
     std::uint32_t cur_state_{};
     bool in_prim_{};                  // prim() is timing itself (avoid double counting flushes)
-    // HUD carry-over for 60 fps (see set_frame_role).
-    int role_ = 0;
-    // Pose blending (60 fps): a real frame's bone matrices per skinned draw; the extra
-    // frame (built with the next animation pose) draws each matching skinned draw with
-    // the average of both, i.e. half way between the two poses.
+    // A draw's key (vertex and index addresses, vertex type, count): matches draws
+    // between frames (interpolation below).
     struct PoseKey { std::uint32_t vaddr, iaddr, vtype, count; };
-    struct PoseRec { PoseKey key; float bones[8][12]; float world[12]; };
-    std::vector<PoseRec> pose_a_;
-    std::size_t pose_cursor_ = 0;
-    unsigned pose_blended_ = 0;
-    unsigned pose_changed_ = 0, pose_skinned_ = 0;   // extra frame: skinned draws seen / with a different pose
-    std::vector<PoseRec> pose_b_pre_;                 // diagnostics: predicted next poses (before blending)
-    std::size_t pose_check_cursor_ = 0;
-    unsigned pose_checked_ = 0, pose_predicted_ok_ = 0;
-    std::vector<PoseRec> pose_prev_a_;                // diagnostics: the previous real frame's poses
-    std::vector<float> d_effect_, d_step_, d_error_;  // per matched part: |A-Bpre|, |A-A'|, |Bpre-A'|
-    void trace_prediction();
-    bool hud_carry_ = false;          // HUD carry-over (superseded by running lists after a swap)
     // 60 fps by interpolation (settings framerate 60, fps60_mode 0): each list is
     // recorded (start state, VRAM, commands) and, when it ends, replayed with every
     // matched 3D draw's transforms (world, view, projection, bones) blended half way
@@ -162,15 +139,6 @@ private:
     void note_vram_write(std::uint32_t base, std::uint32_t stride, std::uint32_t bpp, int x0, int y0, int x1, int y1);
     bool vram_written_since(std::uint32_t base, std::uint32_t stride, std::uint32_t bpp, int x0, int y0, int x1, int y1,
                             std::uint64_t gen) const;
-    std::vector<DrawState> ov_states_;
-    std::vector<Job> ov_jobs_;
-    std::vector<std::vector<std::uint32_t>> ov_tex_;
-    unsigned extra_2d_ = 0;           // the extra frame's trailing 2D draws so far
-    std::uint32_t extra_fb_[2] = {0, 0};
-    bool extra_fb_seen_ = false;     // (the buffer at VRAM offset 0 has register value 0)
-    bool extra_done_ = false;
-    void record_overlay();            // real frame: keep its 2D draws
-    void finish_extra_frame();        // extra frame without 2D draws: draw them
     void push_state();
     void flush();
     void raster_triangle(const DrawState &S, const Vtx &a, const Vtx &b, const Vtx &c, int band, int nb);

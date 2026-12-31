@@ -3688,7 +3688,7 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
             {kWaitVblank, {0, 0, 0, 0}}, {kGuSwap, {0, 0, 0, 0}}, {kFrameCallback, {kFromLast, 0, 0, 0}},
             {kGuStart, {0, kListKick, 0x200, 0}}, {kGuCallList, {kListMain + idx * 0x40000u, 0, 0, 0}},
             {kGuFlush, {0, 0, 0, 0}}, {kGuSync, {0, 0, 0, 0}}, {kGuSync, {3, 0, 0, 0}}});
-        set_frame_role(1);                                         // the renderer keeps this frame's poses
+        set_frame_role(1);                                         // a real frame (the pose trace, yakumo_video)
         chain(c, calls, 0, 0, [&rt](AllegrexContext &ctx, std::uint32_t) {
             set_frame_role(0);
             rt.memory().store32(kListIndex, 0xFFFFFFFFu);         // run: the next frame start must not run it again
