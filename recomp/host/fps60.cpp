@@ -4555,6 +4555,25 @@ void particle_step(psprecomp::Runtime &rt) {
         if (!m.contains(d, 184u)) continue;
         const float half = load_f(rt, kEffectSpeeds + m.load8(c + 0x4Fu) * 4u) * 0.5f;
         const std::uint8_t grow = m.load8(d + 0x99u), turn = m.load8(d + 0x98u), count = std::min<std::uint8_t>(m.load8(d), 8u);
+        // ALJIBAXC_TRACE_PARTICLE_STEP=1: each component this step looks at (stderr, "[pstep]").
+        static const bool trace = std::getenv("ALJIBAXC_TRACE_PARTICLE_STEP") != nullptr;
+        if (trace)
+            std::fprintf(stderr, "[pstep] v%u slot %u def %u late %d mode %u flags %02X moves %u grow %u turn %u n %u half %.3f origin %.1f %.1f %.1f"
+                         " entry0 %.1f %.1f %.1f speed %.2f %.2f %.2f age %.1f/%d cam %.2f %.2f posmode %u/%d real-frame origin %.1f %.1f %.1f\n",
+                         kernel().vcount(), slot, m.load32(c + 0x44u) >> 16, late ? 1 : 0, m.load8(c + 0x48u), m.load8(c + 0x4Bu),
+                         unsigned(m.load8(d + 1u)), unsigned(grow), unsigned(turn), unsigned(count), double(half),
+                         double(load_f(rt, c + 0x30u)), double(load_f(rt, c + 0x34u)), double(load_f(rt, c + 0x38u)),
+                         double(load_f(rt, c + 0x50u)), double(load_f(rt, c + 0x54u)), double(load_f(rt, c + 0x58u)),
+                         double(load_f(rt, c + 0x60u)), double(load_f(rt, c + 0x64u)), double(load_f(rt, c + 0x68u)),
+                         double(load_f(rt, c + 0xC0u)), int(std::int16_t(m.load32(c + 0xC4u) & 0xFFFFu)),
+                         double(g_cam_drawn_step[0]), double(g_cam_drawn_step[1]), unsigned(m.load8(d + 0x9Cu)), int(std::int8_t(m.load8(c + 0x4Eu))),
+                         double(std::bit_cast<float>(then(c + 0x30u))), double(std::bit_cast<float>(then(c + 0x34u))), double(std::bit_cast<float>(then(c + 0x38u))));
+        // A late component's origin with its entries: owner-following ones (positioning modes 6
+        // to 8, +0x48 set) are moved by the draw by the owner's way since the snapshot at +0x30,
+        // which the real draw renewed. Entries from the real frame against tick 2's snapshot
+        // were moved by the wrong way: the Cross Item Crash's crosses (definitions 1110 to 1113)
+        // shook (report_062, report_065).
+        if (late) for (std::uint32_t k = 0x30u; k < 0x40u; k += 4u) jstore32(m, c + k, then(c + k));
         for (std::uint32_t e = c + 0x50u, n = count; n--; e += 0x90u) {
             if (late) for (std::uint32_t k = 0; k < 0x90u; k += 4u) jstore32(m, e + k, then(e + k));
             const float age = load_f(rt, e + 0x70u);
