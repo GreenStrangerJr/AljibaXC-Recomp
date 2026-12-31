@@ -125,7 +125,12 @@ constexpr BootAddr kRunTimer = kBase + 0x2EE494, kGamePhase = kBase + 0x2EE46C; 
 std::uint32_t g_timer_h1 = 0, g_timer_h1_prev = 0;   // g_run_timer at this real frame and the one before
 std::uint32_t g_player_unmirrored = 0;               // see keep_player_mirror
 namespace scenes = fps60_scenes;                            // layer 3: see fps60_scenes.hpp
-constexpr std::uint32_t kCameraSize = 0x470;
+// The camera that predict_camera saves and puts back. func_0004CB18 in mode 9 (the Item
+// Crash camera) also writes +0x480..+0x49F, the copies the draw puts over eye and target
+// when +0x260 has bit 0x10000: with 0x470 bytes the next view stayed there and 29 extra
+// frames of five recorded crashes showed the next real frame's view, not the halfway one
+// (DXC decomp FPS07, FPS12 change 2). ALJIBAXC_FPS60_CAMERA_FULL=0: the old 0x470.
+const std::uint32_t kCameraSize = fix_on("ALJIBAXC_FPS60_CAMERA_FULL") ? 0x4A0u : 0x470u;
 // The field of view the projection is built from (radians), written once per real
 // frame in tick 1 (not by func_0004CB18: predict_camera does not give it).
 constexpr BootAddr kCameraFov = kCamera + 0xF4;
@@ -181,6 +186,26 @@ float g_cam_prev2[4][3] = {};    // ... and the one before (cut detection)
 float g_cam_now[4][3] = {};      // ... and at this one
 // The camera's up vector (+0x40), the view's roll: cutscenes roll the camera.
 float g_up_prev[3] = {}, g_up_now[3] = {}, g_up_next[3] = {};
+// The last prediction missed by kCutDistance or more: a task places the camera after
+// func_0004CB18 in every frame (game over, state 22 step 5 of 057E6C; the stage select
+// screen; the raft of area 66). The prediction then gives the view before that placement,
+// 665 units away, which is no coming cut: holding for it ran these screens at 30 fps
+// (DXC decomp FPS14 and FPS38, change 7). ALJIBAXC_FPS60_MISSED_NO_CUT=0: a cut as before.
+bool g_cam_missed = false;
+const bool g_missed_no_cut_on = fix_on("ALJIBAXC_FPS60_MISSED_NO_CUT");
+// Camera modes 7, 8 and 9, and mode 1 with more than one step (byte +0x470), move the
+// view along a quarter of a sine: the first step is the longest (an Item Crash starts
+// with 210 units after none, and flies back with 900 to 1049). The cut tests took these
+// steps for cuts and held 173 pictures in the 31 crash glides of the recordings (DXC
+// decomp FPS38, change 20). While the camera glides, and two frames after, no cut.
+// g_glide: bit 0 this frame, bits 1 and 2 the two before. ALJIBAXC_FPS60_GLIDE_NO_CUT=0: off.
+unsigned g_glide = 0;
+bool camera_glides(psprecomp::Runtime &rt) {
+    static const bool on = fix_on("ALJIBAXC_FPS60_GLIDE_NO_CUT");
+    if (!on) return false;
+    const std::uint32_t mode = rt.memory().load8(kCamera + 0x46Cu), steps = rt.memory().load8(kCamera + 0x470u);
+    return (mode >= 7u && mode <= 9u) || (mode == 1u && steps > 1u);
+}
 // Where the game puts the camera next (see predict_camera): the camera vectors
 // func_0004CB18 gives from the state after tick 2, as the next real frame's tick 1
 // will. g_cam_next_ok: computed for this extra frame.
@@ -2127,7 +2152,12 @@ template <class V> unsigned history_shift(const V &p, const V &r) {
         }
         if (hits > best_hits) { best = sh; best_hits = hits; best_live = live; }
     }
-    return best_hits >= 8u && best_hits * 10u >= best_live * 9u ? best : 0u;
+    // A full trail of 2ECB18 (Death's scythe, stage 0) repeats 210 of its 240 places
+    // exactly, the ends of its curve are new: nine of ten never took it, and the trail
+    // stood still in 11 of 119 extra frames (DXC decomp FPS23, change 14). Eight of ten
+    // takes it. ALJIBAXC_FPS60_TRAIL_EIGHT=0: nine of ten.
+    static const bool eight = fix_on("ALJIBAXC_FPS60_TRAIL_EIGHT");
+    return best_hits >= 8u && best_hits * 10u >= best_live * (eight ? 8u : 9u) ? best : 0u;
 }
 unsigned g_mesh_ahead = 0, g_mesh_lag = 0, g_mesh_unsure = 0, g_trail_held = 0, g_mesh_history = 0;
 struct TrailStep { unsigned v = 0; bool moved = false; };
@@ -3385,6 +3415,70 @@ void place_item_notes(psprecomp::Runtime &rt) {
     }
 }
 
+// Maria's Cardinal (Phoenix) Item Crash, TaskSubWeapon +0x44 = 9: while data byte +0x2FF is
+// set, 116394 lays ten fireball places at data +0x320 (0x30 apart) around the middle of the
+// view, in both ticks. The camera moves in tick 1 only, so tick 2 leaves them in the real
+// frame's view while the extra frame's camera is half a step on; the rule for camera
+// followers misses them, since they also move on their own. On the raft of area 66 they lay
+// 6.0 and 1.8 px off the middle in extra pictures, 0.1 and 0.0 with the camera's step
+// (DXC decomp FPS22, change 11). ALJIBAXC_FPS60_PHOENIX_FIREBALLS=0: off.
+void place_phoenix_fireballs(psprecomp::Runtime &rt) {
+    if (g_hold_cut || g_after_cut_frame || (g_cam_drawn_step[0] == 0.0f && g_cam_drawn_step[1] == 0.0f)) return;
+    if (!scenes::on(scenes::kPhoenixFireballs, corrections_on())) return;
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x600u); ++i, t = m.load32(t + 4u)) {
+        if (m.load32(t) != kSubWeaponVtable || m.load32(t + 0x44u) != 9u) continue;
+        const std::uint32_t d = sub_weapon_data(m, t);
+        if (!d || m.load8(d + 0x2FFu) == 0u) continue;
+        for (std::uint32_t n = 0; n < 10u; ++n)
+            for (std::uint32_t k = 0; k < 2u; ++k) {
+                const std::uint32_t at = d + 0x320u + n * 0x30u + k * 4u;
+                jstore_f(rt, at, load_f(rt, at) + g_cam_drawn_step[k]);
+            }
+        scenes::acted(scenes::kPhoenixFireballs, kernel().vcount());
+    }
+}
+
+// The same crash, Maria let go by the Phoenix: in state +0x2FD = 10 the game lowers her by
+// the rise of her bone hd00 (1160B4; its last value at data +0x2F0), in the tick that poses
+// her. The extra frame posed her half way and left her place, so she stood 10.7 px high for a
+// picture (116.1 against 83.8). Before the extra draw (undone with its RAM): her bone's height
+// above her place from 038900 and 021898, and her +0x14 lowered by its difference to +0x2F0;
+// the draw rebuilds her matrix (DXC decomp FPS22, change 12). Calls then(ctx) when done.
+// Returns false, having called nothing, when there is nothing to do.
+// ALJIBAXC_FPS60_PHOENIX_RELEASE=0: off.
+constexpr BootAddr kBoneIndex = kBase + 0x38900u, kBoneOf = kBase + 0x21898u;   // a bone's index by name, a model's bone by index
+constexpr BootAddr kBoneHd00 = kBase + 0x2C8CECu;                                // the name "hd00"
+bool phoenix_release(psprecomp::Runtime &rt, AllegrexContext &ctx, std::function<void(AllegrexContext &)> then) {
+    if (!scenes::on(scenes::kPhoenixRelease, corrections_on())) return false;
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x600u); ++i, t = m.load32(t + 4u)) {
+        if (m.load32(t) != kSubWeaponVtable || m.load32(t + 0x44u) != 9u) continue;
+        const std::uint32_t d = sub_weapon_data(m, t);
+        if (!d || m.load8(d + 0x2FDu) != 10u || m.load8(d + 0x2FEu) != 0u || !(load_f(rt, d + 0x16Cu) < 9.0f)) return false;
+        const std::uint32_t obj = m.load32(d + 0x24u);
+        if (!m.contains(obj, 0xA0u)) return false;
+        const std::uint32_t model = m.load32(obj + 0x40u);
+        if (!model) return false;
+        scenes::acted(scenes::kPhoenixRelease, kernel().vcount());
+        kernel().call_guest(ctx, kBoneIndex, {obj, kBoneHd00, 0, 0}, [&rt, d, obj, model, then](AllegrexContext &c, std::uint32_t index) {
+            kernel().call_guest(c, kBoneOf, {model, index, 0, 0}, [&rt, d, obj, then](AllegrexContext &c2, std::uint32_t bone) {
+                if (bone && rt.memory().contains(bone, 0x130u)) {
+                    float y = load_f(rt, obj + 0x94u);
+                    for (std::uint32_t k = 0; k < 3u; ++k) y += load_f(rt, obj + 0x64u + k * 0x10u) * load_f(rt, bone + 0x120u + k * 4u);
+                    const float height = y - load_f(rt, obj + 0x94u), was = load_f(rt, d + 0x2F0u);
+                    if (std::fabs(height - was) < 200.0f) jstore_f(rt, obj + 0x14u, load_f(rt, obj + 0x14u) - (height - was));
+                }
+                then(c2);
+            });
+        });
+        return true;
+    }
+    return false;
+}
+
 // Maria's Cardinal Item Crash (TaskSubWeapon, +0x44 = 9; its update is 0x114EE8): the
 // Phoenix's actor (data +0x50) while it flies in or out (state, data +0x2FD: 1, 5, 12, 13,
 // 14). There its place follows a timer (+0x2F8) that is counted down only when
@@ -3744,6 +3838,39 @@ bool fps60_auto_allows_60() {
     return !g.shed;
 }
 
+// The smear of the Holy Water Item Crash: layer 1 of the fade object (pointer at 2EF62C,
+// bit 2 of +0x34) draws the picture shown last (buffer at 2EE89C) over the screen,
+// enlarged (0E5CC4), so each picture is made from the one before. An extra picture in
+// between fed it twice per step: the smear ran twice as fast as at 30 fps. The real
+// picture is held while it runs, and at H1 the last real picture is copied into the
+// buffer the new list reads (DXC decomp FPS23, change 13; 87 real pictures of three
+// crashes unlike 30 fps before, none after).
+// Opt-in, ALJIBAXC_FPS60_SMEAR_HOLD=1: the copy is made in guest VRAM, which needs the
+// software renderer drawing in the foreground (ALJIBAXC_GE_ASYNC=0). The Vulkan renderer
+// keeps its framebuffers on the GPU and needs the copy made there; not done yet.
+bool smear_hold_on() {
+    static const bool on = [] { const char *e = std::getenv("ALJIBAXC_FPS60_SMEAR_HOLD"); return e && std::string(e) == "1"; }();
+    return on;
+}
+constexpr BootAddr kFadeObject = kBase + 0x2EF62Cu;                 // pointer to the fade object
+// VRAM offsets of the two screen buffers: the last real picture (2EE898) and the one the
+// smear reads as "the picture shown last" (2EE89C).
+constexpr BootAddr kBufReal = kBase + 0x2EE898u, kBufSmear = kBase + 0x2EE89Cu;
+bool smear_on(psprecomp::Runtime &rt) {
+    const std::uint32_t fade = rt.memory().load32(kFadeObject);
+    return rt.memory().contains(fade, 0x90) && (rt.memory().load32(fade + 0x34u) & 2u);
+}
+void smear_copy(psprecomp::Runtime &rt) {
+    if (!smear_hold_on() || !smear_on(rt)) return;
+    constexpr std::uint32_t kVram = 0x04000000u, kSize = 0x88000u;
+    auto &m = rt.memory();
+    const std::uint32_t from = kVram + m.load32(kBufReal), to = kVram + m.load32(kBufSmear);
+    if (!m.contains(from, kSize) || !m.contains(to, kSize)) return;
+    static std::vector<std::uint8_t> shown(kSize);
+    m.copy_out(from, std::span<std::uint8_t>(shown.data(), shown.size()));
+    m.copy_in(to, std::span<const std::uint8_t>(shown.data(), shown.size()));
+}
+
 void note_health_bars(psprecomp::Runtime &rt);
 void boss_bar_half(psprecomp::Runtime &rt, const Summary2D &extra);
 void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
@@ -3766,6 +3893,7 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         g_player_unmirrored = player_unmirrored(rt);
         note_snakes(rt);
         note_health_bars(rt);
+        smear_copy(rt);
     }
     if (!g_phase_b) {
         // Mode 1: the game draws an extra frame. Mode 0 (hybrid): frames with 3D are
@@ -3793,6 +3921,7 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
             for (int v = 0; v < 2; v++)
                 for (int k = 0; k < 3; k++) worst = std::max(worst, std::fabs(g_cam_now[v][k] - g_cam_next[v][k]));
             ++checked;
+            g_cam_missed = worst >= kCutDistance;
             if (worst <= 0.01f) ++exact;
             else if (std::FILE *const f = frame_trace()) std::fprintf(f, "v%u camera not where predicted (off by up to %.2f)\n", kernel().vcount(), double(worst));
             if (judder_on() && checked % 600 == 0)
@@ -3994,7 +4123,15 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
     // frame for both vblanks. ALJIBAXC_FPS60_CUT_NEXT_HOLD=0: not held.
     static const bool cut_next_hold = fix_on("ALJIBAXC_FPS60_CUT_NEXT_HOLD");
     const bool held_cut_next = cut_next_hold && g_cut_next;
-    const bool hold = hold_on && restored && (g_hold_cut || g_after_cut_frame || black_real || held_cut_next);
+    // When the world stops (world_stopped), the first stage copies the screen into a
+    // picture at VRAM 0x154000 and draws it back: repeating the real list read the other,
+    // older buffer (the status display vanished for a picture at the message stone of
+    // area 2). Holding the finished picture shows what 30 fps shows (DXC decomp FPS12 and
+    // FPS23, change 1). ALJIBAXC_FPS60_HOLD_STOPPED=0: the list repeated as before.
+    static const bool hold_stopped = fix_on("ALJIBAXC_FPS60_HOLD_STOPPED");
+    const bool hold = hold_on && restored &&
+                      (g_hold_cut || g_after_cut_frame || black_real || held_cut_next || (hold_stopped && g_repeat_real) ||
+                       (smear_hold_on() && smear_on(rt)));
     if (hold || !restored) restore_shared(rt.memory());            // no extra list will run: back at once
     if (hold) {
         rt.memory().store32(kListIndex, 0xFFFFFFFFu);               // the next frame start runs no list
@@ -4205,6 +4342,16 @@ void boss_bar_half(psprecomp::Runtime &rt, const Summary2D &extra) {
         }
 }
 
+// The owner pointer of an effect group. A group's head (kAnimLo + 0x1C + 0x4D0 n) is the
+// origin, +0x30 of its component; the component's own owner is at +0x0C, 0x24 before the
+// head. +0x4AC from the head, read before, is +0x0C of the NEXT component: in 43,167 of
+// 47,240 entries both hold the same pointer, which hid the slip (DXC decomp FPS35).
+// ALJIBAXC_FPS60_PARTICLE_OWN=0: +0x4AC as before.
+std::uint32_t group_owner(psprecomp::GuestMemory &m, std::uint32_t head) {
+    static const bool own = fix_on("ALJIBAXC_FPS60_PARTICLE_OWN");
+    return m.load32(own ? head - 0x24u : head + 0x4ACu);
+}
+
 // The extra frame, once RAM is saved (and the camera's next place known).
 void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     OverheadTimer extra_timer;
@@ -4273,7 +4420,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     const bool have_t2 = g_anim_t2_prev.size() == g_anim_t2.size();
     static const bool camera_rule = fix_on("ALJIBAXC_FPS60_PARTICLE_CAMERA");
     static const bool unowned_rule = fix_on("ALJIBAXC_FPS60_PARTICLE_UNOWNED");
-    // The groups (see the owner rule below) whose +0x4AC leads to their own owner, one that
+    // The groups (see the owner rule below) whose owner pointer (group_owner) leads to their own owner, one that
     // stays near the origin: the origin after tick 2 and the axes the owner moved on in. A
     // chain's later groups can hold a pointer to something else entirely; they share the
     // origin, so they take the answer from here.
@@ -4292,7 +4439,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     };
     if (camera_rule && have_t2 && interp_particles && g_anim_t2.size() == g_anim_now.size())
         for (std::uint32_t head = std::uint32_t(kAnimLo) + 0x1Cu; head + 0x4D0u <= kAnimHi; head += 0x4D0u) {
-            std::uint32_t owner = rt.memory().load32(head + 0x4ACu);
+            std::uint32_t owner = group_owner(rt.memory(), head);
             if (owner == 0u || !rt.memory().contains(owner, 12)) continue;
             owner = owner_position(owner);
             Carried c;
@@ -4400,7 +4547,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 // Records carried by an owner (Stage 2 area 12, the fishmen's pink fireball,
                 // 2026-12-10): the pool is groups of 0x4D0 bytes from the manager's +0x1C,
                 // a header (+0x00 x y z, the origin) then 8 records at +0x20, and a trailer
-                // whose +0x4AC may point at the owner's position. Such a group's origin is set
+                // whose owner pointer (group_owner) may point at the owner's position. Such a group's origin is set
                 // from its owner in tick 1 (its records' x y z carried with it) and stays
                 // put in tick 2, while the owner moves on; the draw adds the owner's offset
                 // from the origin, so in the extra frame the records were already moved by
@@ -4434,7 +4581,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                         const std::size_t h = (head - kAnimLo) / 4;
                         bool moved_real = false, moved_t2 = false;
                         if (scenes::on(scenes::kOwnerFar, corrections_on())) {
-                            const std::uint32_t own = rt.memory().load32(head + 0x4ACu);
+                            const std::uint32_t own = group_owner(rt.memory(), head);
                             if (own != 0u && rt.memory().contains(own, 12)) {
                                 const std::uint32_t at = owner_position(own);
                                 float fastest = 0.0f;
@@ -4454,7 +4601,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                         // there is one, the draw adds nothing on an axis where the owner has
                         // not moved on from the origin in tick 2.
                         if (moved_real && !moved_t2) {
-                            std::uint32_t owner = rt.memory().load32(head + 0x4ACu);
+                            std::uint32_t owner = group_owner(rt.memory(), head);
                             const bool have_owner = owner != 0u && rt.memory().contains(owner, 12);
                             if (have_owner) owner = owner_position(owner);
                             bool carried[3] = {true, true, true};
@@ -4707,6 +4854,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         }
     }
     bool cut_in_tick1 = false;
+    g_glide = (g_glide << 1 | (camera_glides(rt) ? 1u : 0u)) & 7u;
     g_after_cut_frame = false;
     g_cut_next = false;
     g_cam_pred_step[0] = g_cam_pred_step[1] = -1.0f;
@@ -4733,7 +4881,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 jump += d * d; before += e * e;
             }
             jump = std::sqrt(jump); before = std::sqrt(before);
-            const bool cut = hold_cut && jump >= kCutDistance && jump > 3.0f * before + 32.0f;
+            const bool cut = !g_glide && hold_cut && jump >= kCutDistance && jump > 3.0f * before + 32.0f;
             if (cut) cut_in_tick2 = true;
             if (ftf) ft("  cam%d moved in tick 2 (jump %.2f, before %.2f): %s; tick1 %.2f %.2f %.2f tick2 %.2f %.2f %.2f\n", v, double(jump), double(before),
                         cut ? "CUT, repeat the real frame" : "kept", double(g_cam_now[v][0]), double(g_cam_now[v][1]), double(g_cam_now[v][2]),
@@ -4749,11 +4897,11 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
             dist += d * d; before += e * e;
         }
         dist = std::sqrt(dist); before = std::sqrt(before);
-        const bool cut = dist >= kCutDistance && dist > 3.0f * before + 32.0f;
+        const bool cut = !g_glide && dist >= kCutDistance && dist > 3.0f * before + 32.0f;
         // The step after a cut starts from the cut's first view, which in cutscenes is
         // not on the new shot's path (report_000 b162: the extra frame carried that
         // step on, the camera lurched for a frame): no half step then.
-        const bool after_cut = !cut && before >= kCutDistance && before > 3.0f * dist + 32.0f;
+        const bool after_cut = !g_glide && !cut && before >= kCutDistance && before > 3.0f * dist + 32.0f;
         if (cut && v < 2) cut_in_tick1 = true;
         if (after_cut && v < 2) g_after_cut_frame = true;
         if (ftf) ft("  cam%d still in tick 2 (step %.2f, before %.2f): %s; prev %.2f %.2f %.2f tick1 %.2f %.2f %.2f\n", v, double(dist), double(before),
@@ -4771,9 +4919,9 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
             float ahead = 0;
             for (int k = 0; k < 3; k++) { const float d = g_cam_next[v][k] - g_cam_now[v][k]; ahead += d * d; }
             ahead = std::sqrt(ahead);
-            const bool cut_next = ahead >= kCutDistance && ahead > 3.0f * dist + 32.0f;
+            const bool cut_next = !(g_glide & 1u) && ahead >= kCutDistance && ahead > 3.0f * dist + 32.0f;
             if (ftf) ft("  cam%d next step %.2f: %s\n", v, double(ahead), cut_next ? "a cut next, kept" : "half way to it");
-            if (cut_next && v < 2) g_cut_next = true;
+            if (cut_next && v < 2 && !(g_missed_no_cut_on && g_cam_missed)) g_cut_next = true;
             if (cut_next) continue;
             for (int k = 0; k < 3; k++)
                 jstore_f(rt, kCamVecs[v] + std::uint32_t(k) * 4, g_cam_now[v][k] + (g_cam_next[v][k] - g_cam_now[v][k]) * 0.5f);
@@ -4838,6 +4986,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     place_stopwatch(rt);
     place_item_cross(rt);
     place_item_notes(rt);
+    place_phoenix_fireballs(rt);
     for (const CamFollower &f : g_cam_followers) jstore_f(rt, f.at, f.value + g_cam_drawn_step[f.axis]);
     if (g_hold_cut || g_after_cut_frame) g_cut_v = kernel().vcount();
     if (cut_in_tick2) {                                       // every camera vector back to tick 1's
@@ -5014,11 +5163,14 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     static const bool trace_writes = std::getenv("ALJIBAXC_TRACE_REANIM_WRITES") != nullptr;
     static unsigned write_frames = 0;
     const bool log_now = trace_writes && !calls->empty() && !g_full_copy && ++write_frames % 120 == 0;
-    auto run_draw = [](AllegrexContext &ctx) {
-        timeline("extra: the game's draw starts", kernel().vcount());
-        kernel().call_guest(ctx, kDrawBlock, {0, 0, 0, 0}, [](AllegrexContext &ctx2, std::uint32_t) {
-            ctx2.pc = kTrampH2;                                    // continue game_frame at H2
-        });
+    auto run_draw = [&rt](AllegrexContext &ctx) {
+        auto go = [](AllegrexContext &c) {
+            timeline("extra: the game's draw starts", kernel().vcount());
+            kernel().call_guest(c, kDrawBlock, {0, 0, 0, 0}, [](AllegrexContext &ctx2, std::uint32_t) {
+                ctx2.pc = kTrampH2;                                // continue game_frame at H2
+            });
+        };
+        if (!phoenix_release(rt, ctx, go)) go(ctx);               // Maria let go by the Phoenix, then the draw
     };
     static const bool code_bones = fix_on("ALJIBAXC_FPS60_CODE_BONES");
     auto snaps = std::make_shared<std::vector<NodeSnap>>();
