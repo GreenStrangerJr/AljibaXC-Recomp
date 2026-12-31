@@ -2838,7 +2838,40 @@ unsigned smooth_2d(psprecomp::Runtime &rt) {
             if (std::fabs(dx) > 48.0f || std::fabs(dy) > 48.0f || std::fabs(da) > 96.0f) ok = false;
             if (dx != 0.0f || dy != 0.0f || da != 0.0f) moved = true;
         }
-        if (!same) continue;                                       // the extra frame moved it itself
+        if (!same) {                                               // the extra frame moved it itself
+            // Stepped in the draw (DXC decomp FPS39 step 8, state records 126-136: the loading
+            // picture's fade, the stage title's columns and shifts, the results' lines, counts
+            // of area 42): the extra draw took the step of the next real picture, so the
+            // extra picture showed that picture early, a 30 fps step. Such a group moved in
+            // the extra list by exactly the step between the last two real frames; it is put
+            // back half way. A group that moves in both ticks is half a step on and does not
+            // match. Not shared vertices, not eased steps (the menus' choice boxes), not
+            // jumps. ALJIBAXC_FPS60_2D_DRAW_STEP=0: off.
+            static const bool draw_step = fix_on("ALJIBAXC_FPS60_2D_DRAW_STEP");
+            if (!draw_step || (x[0].pf != 2 && x[0].pf != 3)) continue;   // (ok and shared stop at the first change above)
+            bool full = true, stepped = false;
+            for (std::size_t i = 0; i < r.size() && full; i++) {
+                const float dx = r[i].x - p[i].x, dy = r[i].y - p[i].y, da = float(r[i].a) - float(p[i].a);
+                const float ex = x[i].x - r[i].x, ey = x[i].y - r[i].y, ea = float(x[i].a) - float(r[i].a);
+                if (x[i].pf != r[i].pf || x[i].cf != r[i].cf || x[i].pos == r[i].pos) full = false;
+                if (std::fabs(dx) > 48.0f || std::fabs(dy) > 48.0f || std::fabs(da) > 96.0f) full = false;
+                if (std::fabs(ex - dx) > 0.5f || std::fabs(ey - dy) > 0.5f || std::fabs(ea - da) > 1.0f) full = false;
+                stepped |= dx != 0.0f || dy != 0.0f || da != 0.0f;
+            }
+            if (!full || !stepped) continue;
+            for (std::size_t i = 0; i < r.size(); i++) {
+                const Vertex2D &v = x[i];
+                const float nx = 0.5f * (r[i].x + x[i].x), ny = 0.5f * (r[i].y + x[i].y);
+                if (v.pf == 2) { m.store16(v.pos, std::uint16_t(std::int16_t(std::lround(nx)))); m.store16(v.pos + 2, std::uint16_t(std::int16_t(std::lround(ny)))); }
+                else { store_f(rt, v.pos, nx); store_f(rt, v.pos + 4, ny); }
+                const long na = std::clamp(std::lround(0.5 * (double(r[i].a) + double(x[i].a))), 0L, 255L);
+                if (v.cf == 7) m.store8(v.col + 3, std::uint8_t(na));
+                else if (v.cf == 6) m.store16(v.col, std::uint16_t((m.load16(v.col) & 0x0FFFu) | (std::uint32_t((na + 8) / 17) << 12)));
+            }
+            ++groups;
+            g_2d_why_by_key[key] = "stepped in the draw: put back half way";
+            continue;
+        }
         if (!moved) continue;
         if (!ok) { g_2d_why_by_key[key] = "a jump"; continue; }
         // A health bar's fill (8 wide down to y 139; the second player's 6 wide down to 138) moves in
@@ -4602,6 +4635,42 @@ void note_health_bars(psprecomp::Runtime &rt) {
         g_shown_health[k] = m.contains(status + kShownHealth, 8u) ? std::int32_t(m.load32(status + kShownHealth + k * 4u)) : -1;
     g_boss_shown = std::int32_t(m.load32(kBossGauge + kBossShown));
 }
+// The rolling aura of boss part 04 (effect task 2ECF4C, game areas 16 and 24; DXC decomp
+// FPS30, state record 94). Its tick 183648 runs in phase 0 only and steps two opacities
+// (+0x2F8, +0x2FC; drawn as the bytes +0x2E3, +0x2E7) by a fixed amount: up by an eighth of
+// (target - 96) while the counter +0x34 is below 8, then down by (target - 96) / length
+// (+0x302), targets +0x300 and +0x301. At the length the next tick starts again from 96 with
+// a new random length: that picture holds. Paused (counter unchanged), nothing moves.
+// The texture offsets +0x2F0/+0x2F4 are UV_SCROLL's. ALJIBAXC_FPS60_AURA_STEP=0: off.
+constexpr BootAddr kAuraVtable = kBase + 0x2ECF4Cu;
+std::unordered_map<std::uint32_t, std::uint16_t> g_aura_count;   // task -> counter at the previous extra frame
+void aura_half(psprecomp::Runtime &rt) {
+    static const bool on = fix_on("ALJIBAXC_FPS60_AURA_STEP");
+    if (!on) return;
+    auto &m = rt.memory();
+    std::unordered_map<std::uint32_t, std::uint16_t> seen;
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x304u); ++i, t = m.load32(t + 4u)) {
+        if (m.load32(t) != kAuraVtable || (m.load32(t + 0x14u) & 2u)) continue;
+        const std::uint16_t count = std::uint16_t(m.load32(t + 0x34u) & 0xFFFFu);
+        seen[t] = count;
+        const auto was = g_aura_count.find(t);
+        if (was == g_aura_count.end() || was->second == count) continue;     // new, or not stepped (pause)
+        const unsigned length = m.load8(t + 0x302u);
+        if (count == length || length == 0u) continue;                       // the next tick starts again
+        for (unsigned k = 0; k < 2u; ++k) {
+            const std::uint32_t at = t + 0x2F8u + 4u * k, byte_word = t + 0x2E0u + 4u * k;
+            const float range = float(m.load8(t + 0x300u + k)) - 96.0f;
+            const float op = load_f(rt, at), step = count < 8u ? range / 8.0f : -range / float(length);
+            const float half = op + 0.5f * step;
+            jstore_f(rt, at, half);
+            const std::uint32_t w = m.load32(byte_word);
+            jstore32(m, byte_word, (w & 0x00FFFFFFu) | (std::uint32_t(std::uint8_t(int(half))) << 24));
+        }
+    }
+    g_aura_count.swap(seen);
+}
+
 void health_bars_half(psprecomp::Runtime &rt) {
     g_boss_half = false;
     if (!scenes::on(scenes::kHealthBars, corrections_on())) return;
@@ -4736,6 +4805,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     OverheadTimer extra_timer;
     scenes::at(rt.memory().load32(kStage), rt.memory().load32(kStageArea), kernel().vcount());
     note_bend_h2(rt);                                           // before the extra frame changes RAM
+    aura_half(rt);
     health_bars_half(rt);
     // Active pool clocks (advanced by exactly 1.0 since the previous real frame) read
     // half way to their next value. ALJIBAXC_FPS60_ANIM=0 turns this off (diagnostics).
