@@ -3524,6 +3524,57 @@ std::vector<std::uint32_t> chain_joint_nodes(psprecomp::Runtime &rt) {
     });
     return nodes;
 }
+// Bones the game bends itself (DXC decomp FPS21, FPS29, FPS36, change 10). 068D08 calls an
+// actor's +0x2A8 callback right after its pose; some turn or move bones of the pose (a joint
+// toward the player, a wheel). The half-step pose lost that bend, and CODE_BONES put back tick
+// 2's bent nodes, which belong to tick 2's pose. For callbacks that write bones and keep nothing
+// from call to call, the callback runs once more before the extra draw (undone with its RAM),
+// on the half pose, with 2EE488 at 0 (kind 27 bends in phase 0 only); CODE_BONES leaves that
+// model's nodes as posed. Those that keep values (hanging points, trails, timers: a third call
+// moves them too far) stay on the old path, as does enemy 25 (KNIGHT_CHAIN).
+// ALJIBAXC_FPS60_BEND_CALLBACKS=0: off.
+constexpr std::uint32_t kBendCallbacks[] = {
+    0x0BA608u,   // enemies 0C, 3F, 45, 46: a joint turned in both ticks
+    0x0D1440u,   // kinds 05, 10
+    0x0D1B50u,   // kinds 06, 11
+    0x203C9Cu,   // kind 27: bone 3 moved, phase 0 only
+};
+struct BendJob { std::uint32_t enemy, callback, model; };
+std::vector<BendJob> g_bend_jobs;     // this extra frame's, found when its poses are final
+void collect_bend_jobs(psprecomp::Runtime &rt, const std::vector<std::pair<std::uint32_t, float>> &reposed) {
+    g_bend_jobs.clear();
+    static const bool on = fix_on("ALJIBAXC_FPS60_BEND_CALLBACKS");
+    if (!on) return;
+    auto &m = rt.memory();
+    std::uint32_t t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x400u); ++i, t = m.load32(t + 4u)) {
+        const std::uint32_t a = t + 0x40u, cb = m.load32(a + 0x2A8u);
+        bool listed = false;
+        for (const std::uint32_t k : kBendCallbacks) listed |= cb == std::uint32_t(kBase + k);
+        if (!listed) continue;
+        const std::uint32_t obj = m.load32(a + 0xB4u);
+        if (!m.contains(obj, 0x44u)) continue;
+        const std::uint32_t model = m.load32(obj + 0x40u);
+        if (std::any_of(reposed.begin(), reposed.end(), [&](const auto &r) { return r.first == model; })) g_bend_jobs.push_back({a, cb, model});
+    }
+}
+bool bend_model(std::uint32_t model) {
+    return std::any_of(g_bend_jobs.begin(), g_bend_jobs.end(), [&](const BendJob &j) { return j.model == model; });
+}
+bool bend_step(psprecomp::Runtime &rt, AllegrexContext &ctx, std::function<void(AllegrexContext &)> then) {
+    if (g_bend_jobs.empty()) return false;
+    auto &m = rt.memory();
+    auto calls = std::make_shared<std::vector<Call>>();
+    for (const BendJob &j : g_bend_jobs) calls->push_back({j.callback, {j.enemy, m.load32(j.enemy + 4u), j.enemy + 0x10u, j.enemy + 8u}});
+    const std::uint32_t phase = m.load32(kFrameSubstep);
+    jstore32(m, kFrameSubstep, 0u);
+    chain(ctx, calls, 0, 0, [&rt, phase, then](AllegrexContext &c, std::uint32_t) {
+        rt.memory().store32(kFrameSubstep, phase);
+        then(c);
+    });
+    return true;
+}
+
 bool chain_step(psprecomp::Runtime &rt, AllegrexContext &ctx, std::function<void(AllegrexContext &)> then) {
     if (!knight_chain_on()) return false;
     auto &m = rt.memory();
@@ -5416,9 +5467,10 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
             });
         };
         // Before the draw, each only when it has something to do: the crow feathers' half step,
-        // the knight's chain made into joints, Maria let go by the Phoenix.
+        // the knight's chain made into joints, bones the game bends itself, Maria let go by the Phoenix.
         std::function<void(AllegrexContext &)> release = [&rt, go](AllegrexContext &c) { if (!phoenix_release(rt, c, go)) go(c); };
-        std::function<void(AllegrexContext &)> knight = [&rt, release](AllegrexContext &c) { if (!chain_step(rt, c, release)) release(c); };
+        std::function<void(AllegrexContext &)> bend = [&rt, release](AllegrexContext &c) { if (!bend_step(rt, c, release)) release(c); };
+        std::function<void(AllegrexContext &)> knight = [&rt, bend](AllegrexContext &c) { if (!chain_step(rt, c, bend)) bend(c); };
         if (!feather_step(rt, ctx, knight)) knight(ctx);
     };
     static const bool code_bones = fix_on("ALJIBAXC_FPS60_CODE_BONES");
@@ -5617,9 +5669,10 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         }
         // The knight's chain joints keep the half pose: chain_step makes them from it (KNIGHT_CHAIN).
         const std::vector<std::uint32_t> chain_nodes = chain_joint_nodes(rt);
+        collect_bend_jobs(rt, *model_steps);                    // their models keep the half pose (BEND_CALLBACKS)
         std::unordered_set<std::uint32_t> moved_models;        // a node of theirs written below (SKIN_REDO)
         for (const NodeSnap &n : *snaps) {
-            if (!n.code || std::find(chain_nodes.begin(), chain_nodes.end(), n.node) != chain_nodes.end()) continue;
+            if (!n.code || std::find(chain_nodes.begin(), chain_nodes.end(), n.node) != chain_nodes.end() || bend_model(n.model)) continue;
             ++code;
             std::array<std::uint8_t, kNodeHi - kNodeLo> out = n.bytes;
             auto prev = g_node_prev.find(n.node);
@@ -6192,7 +6245,12 @@ std::uint32_t fps60_uv_offset(std::uint64_t key, std::uint32_t data, bool extra_
 bool fps60_bone_new(std::uint32_t index) {
     // report_022: Death's second form was made in tick 2, so the extra frame drew its
     // model before the game had posed it (standing, a frame before it floats in).
-    static const bool on = fix_on("ALJIBAXC_FPS60_NEW_MODELS");
+    // Off by default since 2026-12-31 (DXC decomp FPS37, change 18b): the re-animation now
+    // poses such an actor half a step on in that very picture (frame traces of report_063 and
+    // report_067: Death out of the cloak, actor "ok", and his 797 draws hidden all the same),
+    // and a model the game makes in tick 2 is posed at once by 038414. Hiding only took a
+    // posed model out of one picture. ALJIBAXC_FPS60_NEW_MODELS=1: hidden, as before.
+    static const bool on = [] { const char *e = std::getenv("ALJIBAXC_FPS60_NEW_MODELS"); return e && std::string(e) == "1"; }();
     // Age in game frames, not vblanks: after a hitch every model looked new for a picture.
     if (!on || !g_frame_at_60 || g_real_frame - g_bone_cleared_frame <= 4u) return false;
     const bool unseen = index >= g_bone_words.size() || g_bone_words[index].cur_frame == 0u || g_real_frame - g_bone_words[index].cur_frame > 4u;
