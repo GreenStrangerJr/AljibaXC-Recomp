@@ -67,8 +67,6 @@ bool fps60_backdrop(std::uint32_t texture, const float at[3], const float view[1
 // 0: a player, never held as a tumbling body).
 void fps60_bone_block(std::uint32_t index, const std::uint32_t *in, std::uint32_t *out, unsigned n, bool extra_list,
                       const float *pivot = nullptr, std::uint32_t body = 0);
-bool fps60_scythe_bones(psprecomp::Runtime &rt, std::uint32_t pc, std::uint32_t stall,
-                        bool extra, std::uint32_t *out);
 // The same for world (kind 0, 0x3B words) and view (kind 1, 0x3D words) matrices.
 // `centre`: for a world matrix of the extra list, the model-space centre of the mesh
 // it is used for (nullptr: unknown; the matrix's origin stands in for it).
@@ -78,7 +76,4 @@ void fps60_matrix_block(int kind, std::uint32_t index, const std::uint32_t *in, 
                         const float *centre = nullptr);
 // Whether the matrix pass uses mesh centres (the GE walker then looks them up).
 bool fps60_matrix_wants_centre();
-// A whole skeleton of the extra list (all bone words before a draw, n a multiple of
-// 12): one choice for the body; false: not judged (go matrix by matrix).
-bool fps60_bone_skeleton(std::uint32_t index, const std::uint32_t *in, std::uint32_t *out, unsigned n);
 }

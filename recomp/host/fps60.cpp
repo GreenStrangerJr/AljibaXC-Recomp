@@ -218,11 +218,6 @@ std::uint64_t g_rng_calls_before = 0;
 std::uint64_t g_rng_calls_restored = 0, g_rng_calls_h1 = 0;
 std::vector<float> g_anim_prev, g_anim_now;     // pool clocks at the previous / this real frame
 std::vector<float> g_anim_prev2;                // and at the one before that
-// Playable characters' animation frame counter (float at +0x14C of TaskPlayer00/01:
-// +1.0 per real frame, wraps at the end of an animation; ALJIBAXC_TRACE_PLAYER).
-constexpr std::uint32_t kPlayerAnim = 0x14C;
-std::uint32_t g_pl_obj[2] = {0, 0};
-float g_pl_prev[2] = {0, 0}, g_pl_now[2] = {0, 0};
 CowSnapshot g_cow;                 // copy-on-write save of user RAM (falls back to a full copy)
 bool g_full_copy = false;
 double g_overhead_ms = 0;
@@ -310,126 +305,9 @@ unsigned g_tick2_hits = 0;                       // diagnostics
 std::string motion_state(psprecomp::Runtime &rt, std::uint32_t actor);
 std::FILE *frame_trace();
 extern std::vector<std::string> g_probe_tick2;
-// PROTOTYPE "animate every tick" (ALJIBAXC_FPS60_TICK_ANIM). The game animates actors in
-// tick 1 only, by a whole step S (func_00039360 skips the animation and the bone update in
-// tick 2), so a pose is drawn twice. Here the real frame (after tick 1) shows each actor's
-// pose half a step earlier (t+S/2) and the extra frame the game's own pose (t+S): every frame
-// a pose the game's animation code makes, nothing guessed, 1 tick (16 ms) behind the
-// original. The game's state is never changed: tick 1 only records what to evaluate
-// (tick_anim), and the real list is built again on a saved RAM with those poses
-// (tick_anim_redraw). Changing the game's motion state or its nodes in tick 1 changed the
-// game logic (Stage 0: Death kept flying, his scythe was thrown from another place).
-// ALJIBAXC_FPS60_TICK_ANIM: 1 = every actor func_00039360 animates except the playable
-// characters; spear = the spear soldier only (the first prototype); unset or 0 = off.
-int tick_anim_mode() {
-    static const int mode = [] {
-        const char *e = std::getenv("ALJIBAXC_FPS60_TICK_ANIM");
-        if (!e) return 0;
-        const std::string s(e);
-        return s == "1" ? 1 : s == "spear" ? 2 : 0;
-    }();
-    return mode;
-}
-struct TickAnimMotion { std::uint32_t mo; std::uint32_t speed, time, weight; };
-struct TickAnimSave { std::uint32_t model = 0, list = 0, blend_to = 0, blend_left = 0; std::vector<TickAnimMotion> mo; };
-std::unordered_map<std::uint32_t, TickAnimSave> g_tick_anim;     // actor -> its motions as tick 2 left them
-std::unordered_set<std::uint32_t> g_tick_anim_posed;              // animated by tick_anim in this frame's tick 2
-// This frame's tick 1: for each actor, the motion state to evaluate and the step that gives
-// its half-step pose. Nothing is changed in tick 1 (the game logic sees only its own state):
-// the poses are made for the real frame's redraw (tick_anim_redraw, fps60 H1).
-struct TickAnimJob { std::uint32_t actor, model; TickAnimSave input; float f12, full; };  // full: the step giving the game's pose
-std::vector<TickAnimJob> g_tick_anim_jobs;
-bool tick_anim_on() { return tick_anim_mode() != 0; }
-bool code_posed(std::uint32_t model);
-std::uint32_t g_tick_anim_pl = 0, g_tick_anim_pl_v = ~0u;          // Richter's object, looked up once a vblank
-bool tick_anim_actor(psprecomp::Runtime &rt, std::uint32_t actor, std::uint32_t &model) {
-    auto &m = rt.memory();
-    model = m.contains(actor, 0x240u) ? m.load32(actor + 0x40) : 0u;
-    if (!model || !m.contains(model, 0x60u) || m.load32(model + 0x28) == 0u) return false;
-    const std::uint32_t n = m.load32(model + 0x3C);
-    if (n == 0u || n > 64u || !m.contains(m.load32(model + 0x28), n * 4u) || (m.load32(actor + 0x130) & 4u)) return false;
-    if (tick_anim_mode() == 2) return m.load32(model + 0x2C) == 19u && n == 13u && (m.load32(actor + 0x130) & 0x4Cu) == 0u;
-    if (kernel().vcount() != g_tick_anim_pl_v) { g_tick_anim_pl_v = kernel().vcount(); g_tick_anim_pl = player00_object(rt); }
-    // The playable characters' actors sit inside their task objects (Richter: player00 + 0x30).
-    for (const std::uint32_t pl : {g_tick_anim_pl, g_pl_obj[0], g_pl_obj[1]})
-        if (pl && actor >= pl && actor - pl < 0x100u) return false;
-    return !code_posed(model);
-}
-TickAnimSave tick_anim_save(psprecomp::GuestMemory &m, std::uint32_t model) {
-    TickAnimSave s; s.model = model; s.list = m.load32(model + 0x28);
-    s.blend_to = m.load32(model + 0x40); s.blend_left = m.load32(model + 0x44);
-    const std::uint32_t n = std::min(m.load32(model + 0x3C), 64u);
-    for (std::uint32_t i = 0; i < n && m.contains(s.list + i * 4, 4); i++) {
-        const std::uint32_t mo = m.load32(s.list + i * 4);
-        if (mo && m.contains(mo, 0x44u)) s.mo.push_back({mo, m.load32(mo + 0x34), m.load32(mo + 0x3C), m.load32(mo + 0x40)});
-    }
-    return s;
-}
-void tick_anim_restore(psprecomp::GuestMemory &m, const TickAnimSave &s) {
-    m.store32(s.model + 0x40, s.blend_to); m.store32(s.model + 0x44, s.blend_left);
-    for (const TickAnimMotion &t : s.mo) { m.store32(t.mo + 0x34, t.speed); m.store32(t.mo + 0x3C, t.time); m.store32(t.mo + 0x40, t.weight); }
-}
-// Tick 1 or 2 for an actor (always false: no guest calls here). Tick 1: the half-step
-// pose's input: the state the game had before its animation (saved at tick 2) with half its
-// step; or, when the game started / restarted / wrapped a motion, its result with half the
-// step taken off what changed, with 0. Tick 2: only remembered (the extra frame shows the
-// game's own pose; its re-animation leaves the actor alone) and its state saved.
-bool tick_anim(psprecomp::Runtime &rt, AllegrexContext &c) {
-    auto &m = rt.memory();
-    const std::uint32_t actor = c.gpr[18];
-    std::uint32_t model = 0;
-    if (!g_frame_at_60 || g_phase_b || !tick_anim_actor(rt, actor, model)) return false;
-    const bool tick2 = m.load32(kFrameSubstep) != 0;
-    const float step = load_f(rt, actor + 0x114) * (load_f(rt, actor + 0x110) * load_f(rt, actor + 0x118));
-    if (!std::isfinite(step) || step == 0.0f) return false;
-    const TickAnimSave game = tick_anim_save(m, model);
-    if (tick2) {
-        g_tick_anim_posed.insert(actor);
-        g_tick_anim[actor] = game;
-        if (g_tick_anim.size() > 256) g_tick_anim.clear();
-        return false;
-    }
-    std::FILE *const ftf = frame_trace();
-    auto it = g_tick_anim.find(actor);
-    const bool have = it != g_tick_anim.end() && it->second.model == model;
-    const char *why = !have ? "no earlier state" : nullptr;
-    if (have) {
-        const TickAnimSave &s = it->second;
-        if (game.list != s.list || game.mo.size() != s.mo.size()) why = "motion list";
-        else if (game.blend_to != s.blend_to) why = "new blend";
-        else if (std::bit_cast<float>(game.blend_left) > std::bit_cast<float>(s.blend_left) + 1e-4f) why = "blend restarted";
-        else
-            for (std::size_t i = 0; i < s.mo.size() && !why; i++) {
-                if (game.mo[i].speed != s.mo[i].speed) why = "speed";
-                else {
-                    const float want = std::bit_cast<float>(s.mo[i].time) + std::bit_cast<float>(s.mo[i].speed) * step;
-                    const float got = std::bit_cast<float>(game.mo[i].time);
-                    if (std::fabs(got - want) > 0.01f && got != std::bit_cast<float>(s.mo[i].time)) why = "time jump";
-                }
-            }
-    }
-    TickAnimJob job{actor, model, game, 0.0f, step * 0.5f};
-    if (!why) { job.input = it->second; job.f12 = step * 0.5f; job.full = step; }
-    else if (have && game.list == it->second.list && game.mo.size() == it->second.mo.size()) {
-        for (std::size_t i = 0; i < game.mo.size(); i++)           // half the step off what changed
-            if (game.mo[i].time != it->second.mo[i].time) {
-                const float t = std::bit_cast<float>(game.mo[i].time) - std::bit_cast<float>(game.mo[i].speed) * step * 0.5f;
-                job.input.mo[i].time = std::bit_cast<std::uint32_t>(std::max(t, 0.0f));
-            }
-        if (std::bit_cast<float>(game.blend_left) > 0.0f)
-            job.input.blend_left = std::bit_cast<std::uint32_t>(std::bit_cast<float>(game.blend_left) + std::fabs(step) * 0.5f);
-    } else {
-        if (ftf) std::fprintf(ftf, "v%u tickanim %08X tick 1: whole step (%s)\n", kernel().vcount(), actor, why);
-        return false;
-    }
-    if (ftf) std::fprintf(ftf, "v%u tickanim %08X tick 1: %s\n", kernel().vcount(), actor, why ? why : "half step");
-    if (g_tick_anim_jobs.size() < 256) g_tick_anim_jobs.push_back(job);
-    return false;
-}
 
 void hook_actor_tick2(psprecomp::Runtime &rt, AllegrexContext &c) {
     if (++g_tick2_hits == 1) std::fprintf(stderr, "[fps60] actor hook 0x0883D478 reached: the AOT code has it\n");
-    if (tick_anim_on()) tick_anim(rt, c);                          // records only (see tick_anim)
     if (g_frame_at_60 && !g_phase_b && rt.memory().load32(kFrameSubstep) != 0) {
         const std::uint32_t actor = c.gpr[18];                     // $s2
         if (std::find(g_actors.begin(), g_actors.end(), actor) == g_actors.end() && g_actors.size() < 512) {
@@ -1072,32 +950,13 @@ bool blend_model(psprecomp::Runtime &rt, const std::vector<BlendIn> &in, const d
     return true;
 }
 // Blends are made once the attached actors' world matrices are final (the chain's end).
-struct BlendJob { std::uint32_t model; std::size_t first_actor, actors; std::vector<BlendIn> in; std::vector<std::pair<std::uint32_t, std::array<std::uint8_t, kNodeHi - kNodeLo>>> keep; bool late = false; };
+struct BlendJob { std::uint32_t model; std::size_t first_actor, actors; std::vector<BlendIn> in; std::vector<std::pair<std::uint32_t, std::array<std::uint8_t, kNodeHi - kNodeLo>>> keep; };
 std::vector<BlendJob> g_blend_jobs;
 void run_blend_jobs(psprecomp::Runtime &rt) {
     auto &m = rt.memory();
     const auto f24 = [](std::uint32_t x) { float r; const std::uint32_t b = x << 8; std::memcpy(&r, &b, 4); return double(r); };
     const unsigned v = kernel().vcount();
     for (const BlendJob &job : g_blend_jobs) {
-        if (job.late) {   // the late model: its two real poses, in the world orientation it has now
-            bool lok = job.actors == 1u && job.first_actor < g_held_actors.size();
-            double re[3][3];
-            if (lok) {
-                const std::uint32_t a = g_held_actors[job.first_actor];
-                for (int r = 0; r < 3 && lok; r++) {
-                    double ne = 0;
-                    for (int c = 0; c < 3; c++) { re[r][c] = double(load_f(rt, a + 0x60 + std::uint32_t(r * 16 + c * 4))); ne += re[r][c] * re[r][c]; }
-                    ne = std::sqrt(ne);
-                    if (!(ne > 1e-6)) lok = false; else for (int c = 0; c < 3; c++) re[r][c] /= ne;
-                }
-            }
-            if (lok) lok = blend_model(rt, job.in, re, re, re);
-            if (std::FILE *const ftf = frame_trace()) std::fprintf(ftf, "v%u model %08X late: %s\n", v, job.model, lok ? "nodes blended between the two real poses, joint by joint" : "blend failed: the latest real pose");
-            if (!lok)
-                for (const auto &k : job.keep)
-                    for (std::uint32_t o = 0; o < std::uint32_t(k.second.size()); o += 4) { std::uint32_t w; std::memcpy(&w, k.second.data() + o, 4); jstore32(m, k.first + kNodeLo + o, w); }
-            continue;
-        }
         bool ok = job.actors == 1u && job.first_actor < g_held_real_places.size() && v - g_real_world_v <= 4u;
         double wa[3][3], wb[3][3], we[3][3];
         const char *why = "";
@@ -1186,178 +1045,6 @@ bool motion_stopped(psprecomp::Runtime &rt, std::uint32_t model, const std::vect
     }
     return nodes != 0u && moved_before;
 }
-// The spear soldier (any model with its skeleton: 19 nodes, 13 motions) is drawn one
-// real frame late: the real list shows the pose of the real frame before, the extra
-// list the middle of that and the latest. The game's own tick-2 pose of it is uneven
-// where a motion starts or changes speed (the step and a crossfade change in the first
-// tick of the real frame after the extra frame; report_012), and nothing in tick 2 tells
-// it. The cost is a frame (33 ms) of lag in its animation, not its place. Done by the
-// bone pass (fps60_bone_block) for the bones after a world matrix at one of its places.
-// Off by default (2026-12-17, report_028/029): the bone pass blends each bone on its
-// own, so in a fast spear twirl (the deflect) the spear left the hand and the body broke.
-// Without it the thrusts' uneven tick-2 pose shows again. ALJIBAXC_FPS60_SPEAR_LATE=1: on.
-bool late_model(psprecomp::Runtime &rt, std::uint32_t model) {
-    static const bool on = [] { const char *e = std::getenv("ALJIBAXC_FPS60_SPEAR_LATE"); return e && std::string(e) == "1"; }() && !tick_anim_on();
-    auto &m = rt.memory();
-    return on && model && m.contains(model, 0x60u) && m.load32(model + 0x2C) == 19u && m.load32(model + 0x3C) == 13u;
-}
-bool late_model_or_piece(std::uint32_t model);
-// An actor of that kind, or attached to one (its hand piece, the spear: they are drawn
-// with a world matrix of their own that follows the soldier's hand, so they are late too).
-struct LateActor {
-    std::array<std::uint32_t, 3> place;   // world place words
-    std::uint32_t actor = 0;
-    float root[3]{};                      // the soldier's place (0 for the soldier: its place is not delayed)
-    bool child = false;
-    std::uint32_t root_actor = 0;
-};
-std::vector<LateActor> g_late_real, g_late_extra;
-std::vector<std::uint32_t> g_late_models;                                // their models
-bool g_late_hold = false;                                               // the extra frame shows the real frame's pose (the animation cut: no pose between)
-std::unordered_map<std::uint32_t, bool> g_late_pop;                     // soldier -> its pose cut this real frame
-bool g_late_bones = false;                                              // the bones after the last world matrix are a late model's
-const LateActor *g_late_world = nullptr;                                // the late actor whose world matrix came last
-struct LateHist { float prev[12]{}, cur[12]{}, rp_prev[3]{}, rp_cur[3]{}; unsigned prev_v = 0, cur_v = 0; };
-std::unordered_map<std::uint32_t, LateHist> g_late_hist;
-void note_late_places(psprecomp::Runtime &rt, std::vector<LateActor> &out, bool real) {
-    out.clear();
-    if (real) g_late_models.clear();
-    auto &m = rt.memory();
-    std::unordered_map<std::uint32_t, std::uint32_t> root_of;
-    for (const std::uint32_t a : g_known_actors)
-        if (m.contains(a, 0x240u) && late_model(rt, m.load32(a + 0x40))) root_of[a] = a;
-    for (int pass = 0; pass < 3; pass++)
-        for (const std::uint32_t a : g_known_actors) {
-            if (!m.contains(a, 0x240u) || root_of.count(a)) continue;
-            const std::uint32_t flags = m.load32(a + 0x130), parent = m.load32(a + 0x48);
-            if ((flags & 1u) == 0u || (flags & 0x40u) || parent == 0u) continue;
-            const auto it = root_of.find(parent);
-            if (it != root_of.end()) root_of[a] = it->second;
-        }
-    if (real) {
-        g_late_pop.clear();
-        const unsigned vnow = kernel().vcount();
-        for (const auto &r : root_of) {
-            if (r.first != r.second) continue;
-            std::vector<NodeSnap> ns;
-            snapshot_nodes(rt, m.load32(r.first + 0x40), ns);
-            unsigned all = 0, turned = 0;
-            for (const NodeSnap &n : ns) {
-                const auto nr = g_node_real.find(n.node);
-                if (nr == g_node_real.end() || nr->second.model != n.model || nr->second.prev_v == 0u || nr->second.v != vnow || nr->second.v - nr->second.prev_v > 4u) continue;
-                float cur[16], prev[16];
-                std::memcpy(cur, nr->second.bytes.data() + 0x70, sizeof cur); std::memcpy(prev, nr->second.prev.data() + 0x70, sizeof prev);
-                const double t = turn_angle(prev, cur);
-                ++all; if (t > 50.0) ++turned;
-            }
-            const bool pop = all >= 8u && turned * 2u >= all;
-            g_late_pop[r.first] = pop;
-            if (pop) if (std::FILE *const ftf = frame_trace()) std::fprintf(ftf, "v%u late actor %08X: the pose was cut (%u of %u nodes turned over 50 deg): no pose between in the extra frame\n", vnow, r.first, turned, all);
-        }
-    }
-    for (const std::uint32_t a : g_known_actors) {
-        const auto it = root_of.find(a);
-        if (it == root_of.end()) continue;
-        LateActor l;
-        l.actor = a; l.child = it->second != a; l.root_actor = it->second;
-        for (int k = 0; k < 3; k++) {
-            l.place[std::size_t(k)] = (std::bit_cast<std::uint32_t>(load_f(rt, a + 0x90 + std::uint32_t(k) * 4)) >> 8) & 0xFFFFFFu;
-            l.root[k] = load_f(rt, it->second + 0x90 + std::uint32_t(k) * 4);
-        }
-        out.push_back(l);
-        if (real) { const std::uint32_t md = m.load32(a + 0x40); if (std::find(g_late_models.begin(), g_late_models.end(), md) == g_late_models.end()) g_late_models.push_back(md); }
-    }
-}
-bool late_model_or_piece(std::uint32_t model) { return std::find(g_late_models.begin(), g_late_models.end(), model) != g_late_models.end(); }
-// The late model's extra pose: its nodes blended in local space (joints stay joined) between
-// the real frame before and the latest (g_node_real), see run_blend_jobs. False: the bone
-// pass's own middle is used (no steady history, a pose cut, not one actor).
-bool late_blend_job(psprecomp::Runtime &rt, std::uint32_t model, const std::vector<NodeSnap> &snaps) {
-    // Off by default: report_019 (PC) showed the soldier collapsed in every extra frame with this on. =1: on (trial).
-    static const bool on = [] { const char *e = std::getenv("ALJIBAXC_FPS60_SPEAR_LOCAL"); return e && std::string(e) == "1"; }();
-    if (!on) return false;
-    auto &m = rt.memory();
-    const unsigned vnow = kernel().vcount();
-    std::vector<std::uint32_t> actors;
-    for (const std::uint32_t a : g_known_actors) if (m.contains(a, 0x240u) && m.load32(a + 0x40) == model) actors.push_back(a);
-    if (actors.size() != 1u) return false;
-    const auto pp = g_late_pop.find(actors[0]);
-    if (pp != g_late_pop.end() && pp->second) return false;
-    BlendJob job{model, g_held_actors.size(), 1u, {}, {}};
-    for (const NodeSnap &n : snaps) {
-        if (n.model != model) continue;
-        const auto nr = g_node_real.find(n.node);
-        if (nr == g_node_real.end() || nr->second.model != model || nr->second.prev_v == 0u || nr->second.v - nr->second.prev_v > 4u || vnow - nr->second.v > 4u) return false;
-        BlendIn in{n.node, n.parent, {}, {}, {}, {}};
-        std::memcpy(in.a.data(), nr->second.prev.data() + 0x70, sizeof(float) * 16);
-        std::memcpy(in.b.data(), nr->second.bytes.data() + 0x70, sizeof(float) * 16);
-        float pa[3], pb[3];
-        std::memcpy(pa, nr->second.prev.data(), sizeof pa); std::memcpy(pb, nr->second.bytes.data(), sizeof pb);
-        for (int k = 0; k < 3; k++) { in.pa[k] = pa[k]; in.pb[k] = pb[k]; }
-        job.in.push_back(in);
-        job.keep.emplace_back(n.node, n.bytes);
-    }
-    if (job.in.empty()) return false;
-    job.late = true;
-    g_held_actors.push_back(actors[0]);
-    g_held_real_places.push_back({0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu});
-    g_held_blended.push_back(1);
-    g_blend_jobs.push_back(std::move(job));
-    return true;
-}
-// The middle of two bone matrices (12 words: a 3x3 by rows, then the place). The turn is
-// halved (a quaternion mid-point), what is not a turn (scale) and the place averaged.
-void mid_bone(const float *A, const float *B, float *M) {
-    const auto rot = [](const float *x, float r[9]) {   // Gram-Schmidt on the rows
-        float a[3] = {x[0], x[1], x[2]}, b[3] = {x[3], x[4], x[5]};
-        const auto norm = [](float v[3]) { const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); if (l > 1e-12f) for (int i = 0; i < 3; i++) v[i] /= l; };
-        norm(a);
-        const float d = b[0] * a[0] + b[1] * a[1] + b[2] * a[2];
-        for (int i = 0; i < 3; i++) b[i] -= d * a[i];
-        norm(b);
-        const float c[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-        for (int i = 0; i < 3; i++) { r[i] = a[i]; r[3 + i] = b[i]; r[6 + i] = c[i]; }
-    };
-    const auto quat = [](const float r[9], float q[4]) {   // rows as the matrix's rows
-        const float t = r[0] + r[4] + r[8];
-        if (t > 0) { const float s = std::sqrt(t + 1.0f) * 2; q[3] = 0.25f * s; q[0] = (r[7] - r[5]) / s; q[1] = (r[2] - r[6]) / s; q[2] = (r[3] - r[1]) / s; }
-        else if (r[0] > r[4] && r[0] > r[8]) { const float s = std::sqrt(1.0f + r[0] - r[4] - r[8]) * 2; q[3] = (r[7] - r[5]) / s; q[0] = 0.25f * s; q[1] = (r[1] + r[3]) / s; q[2] = (r[2] + r[6]) / s; }
-        else if (r[4] > r[8]) { const float s = std::sqrt(1.0f + r[4] - r[0] - r[8]) * 2; q[3] = (r[2] - r[6]) / s; q[0] = (r[1] + r[3]) / s; q[1] = 0.25f * s; q[2] = (r[5] + r[7]) / s; }
-        else { const float s = std::sqrt(1.0f + r[8] - r[0] - r[4]) * 2; q[3] = (r[3] - r[1]) / s; q[0] = (r[2] + r[6]) / s; q[1] = (r[5] + r[7]) / s; q[2] = 0.25f * s; }
-    };
-    float ra[9], rb[9];
-    rot(A, ra); rot(B, rb);
-    float qa[4], qb[4];
-    quat(ra, qa); quat(rb, qb);
-    float dq = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
-    float q[4];
-    for (int i = 0; i < 4; i++) q[i] = qa[i] + (dq < 0 ? -qb[i] : qb[i]);
-    const float ql = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-    if (ql < 1e-6f) { for (int i = 0; i < 12; i++) M[i] = 0.5f * (A[i] + B[i]); return; }
-    for (float &x : q) x /= ql;
-    const float x = q[0], y = q[1], z = q[2], w = q[3];
-    const float rm[9] = {1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w),
-                         2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
-                         2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)};
-    // rm is the column form; the rows of a row-wise matrix are its transpose.
-    float rr[9];
-    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) rr[i * 3 + j] = rm[j * 3 + i];
-    // T = M R^T for each end (the part that is not a turn), averaged, put back on the middle turn.
-    float T[9];
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++) {
-            float ta = 0, tb = 0;
-            for (int k = 0; k < 3; k++) { ta += A[i * 3 + k] * ra[j * 3 + k]; tb += B[i * 3 + k] * rb[j * 3 + k]; }
-            T[i * 3 + j] = 0.5f * (ta + tb);
-        }
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++) {
-            float s = 0;
-            for (int k = 0; k < 3; k++) s += T[i * 3 + k] * rr[k * 3 + j];
-            M[i * 3 + j] = s;
-        }
-    for (int i = 9; i < 12; i++) M[i] = 0.5f * (A[i] + B[i]);
-}
 
 // Richter's Item Crash (kOwnerFar): the flame is drawn from the matrix of his hand's node (node 11 of
 // the 20 of his model) as it is when the extra frame is drawn. The half step turns that hand by up to
@@ -1405,8 +1092,6 @@ unsigned hold_off_path_models(psprecomp::Runtime &rt, const std::vector<NodeSnap
     for (const NodeSnap &n : snaps) if (!n.code && std::find(models.begin(), models.end(), n.model) == models.end()) models.push_back(n.model);
     unsigned held = 0;
     for (const std::uint32_t model : models) {
-        if (late_model(rt, model)) { if (late_blend_job(rt, model, snaps)) ++held; continue; }   // drawn late: nodes blended, or the bone pass's middle
-        if (late_model_or_piece(model)) continue;
         std::unordered_map<std::uint32_t, std::array<float, 16>> next;   // node -> next real frame's model matrix
         std::unordered_map<std::uint32_t, std::array<float, 16>> extra, real;   // node -> the extra / real frame's model matrix
         double worst = 0, broken = 0, broken_place = 0, real_broken = 0, hist_worst = 0, hist_step = 0; unsigned worst_i = 0, broken_i = 0, hist_i = 0, i = 0;
@@ -3798,152 +3483,6 @@ void trace_words(psprecomp::Runtime &rt, const char *when) {
     std::fprintf(stderr, "\n");
 }
 
-// A node's place, rotation and scale (+0x80..+0xAF), as floats.
-using TickAnimPose = std::array<float, 12>;
-TickAnimPose tick_anim_node(psprecomp::Runtime &rt, std::uint32_t node) {
-    TickAnimPose p;
-    for (std::uint32_t k = 0; k < 12u; k++) p[k] = load_f(rt, node + 0x80u + 4u * k);
-    return p;
-}
-std::unordered_map<std::uint32_t, std::pair<std::uint32_t, TickAnimPose>> g_tick_anim_code_prev;  // node -> vblank, pose set by game code
-
-// Tick 1's sequence after the animation (as add_reanimation).
-void tick_anim_after(psprecomp::Runtime &rt, std::vector<Call> &calls, std::uint32_t actor, std::uint32_t model) {
-    auto &m = rt.memory();
-    const std::uint32_t flags = m.load32(actor + 0x130);
-    m.store32(actor + 0x238, m.load32(actor + 0x238) | 0x20002u | ((flags & 0x200000u) ? 0x10001u : 0u));
-    if (flags & 8u) {
-        calls.push_back({kLibBones, {model, 0, 0, 0}});
-        if (flags & 0x40u) calls.push_back({kLibWorld, {model, actor + 0x60, 0, 0}});
-        else { calls.push_back({kActFn38BD0, {actor, 0, 0, 0}}); calls.push_back({kActFn3918C, {actor, 0, 0, 0}}); }
-    } else if (flags & 0x40u) {
-        calls.push_back({kLibBones, {model, 0, 0, 0}});
-        calls.push_back({kLibWorld, {model, actor + 0x60, 0, 0}});
-    } else {
-        calls.push_back({kActFn39240, {actor, 0, 0, 0}});
-        calls.push_back({kActFn38BD0, {actor, 0, 0, 0}});
-        calls.push_back({kLibBones, {model, 0, 0, 0}});
-        calls.push_back({kActFn3918C, {actor, 0, 0, 0}});
-    }
-}
-
-std::uint32_t g_tick_anim_list_idx = 2u;               // the redrawn list H1 runs (2: none)
-bool g_tick_anim_redrawing = false;                    // the draw block runs on into H1
-std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> g_tick_anim_refs_game;  // the game's bytes the list reads
-bool tick_anim_redraw(psprecomp::Runtime &rt, AllegrexContext &c) {
-    if (g_tick_anim_jobs.empty()) return false;
-    auto &m = rt.memory();
-    const std::vector<TickAnimJob> jobs = std::move(g_tick_anim_jobs);
-    g_tick_anim_jobs.clear();
-    g_full_copy = !g_cow.begin(rt, kUserRam, kUserRamSize);
-    if (g_full_copy) {
-        g_ram_saved.resize(kUserRamSize);
-        m.copy_out(kUserRam, std::span<std::uint8_t>(g_ram_saved.data(), g_ram_saved.size()));
-    }
-    g_scratch_saved.resize(kScratchSize);
-    m.copy_out(kScratch, std::span<std::uint8_t>(g_scratch_saved.data(), kScratchSize));
-    const auto rng = vfpu_rng_state();
-    kernel().begin_exclusive();
-    // Some nodes are placed by game code after the animation (the spear soldier's spear
-    // slides along its hands): the animation alone would freeze them. They are found by
-    // evaluating up to the game's time again and comparing with what the game has (a step of
-    // 0 does not rewrite the nodes).
-    struct Pose { std::uint32_t node; TickAnimPose game; };
-    auto poses = std::make_shared<std::vector<Pose>>();
-    auto same = std::make_shared<std::vector<Call>>();
-    auto live = std::make_shared<std::vector<TickAnimJob>>();
-    for (const TickAnimJob &j : jobs) {
-        if (m.load32(j.actor + 0x40) != j.model) continue;
-        live->push_back(j);
-        const std::uint32_t list = m.load32(j.model + 0x18), n = m.load32(j.model + 0x2C);
-        if (list && n <= 512u && m.contains(list, n * 4u))
-            for (std::uint32_t i = 0; i < n; i++) {
-                const std::uint32_t node = m.load32(list + i * 4u);
-                if (node && m.contains(node, 0x148u)) poses->push_back({node, tick_anim_node(rt, node)});
-            }
-        tick_anim_restore(m, j.input);
-        Call eval{kAnimEval, {j.model, 0xFFFFu, 0, 0}}; eval.f12 = j.full; eval.has_f12 = true;
-        same->push_back(eval);
-    }
-    chain(c, same, 0, 0, [&rt, rng, live, poses](AllegrexContext &c0, std::uint32_t) {
-    auto &m0 = rt.memory();
-    const std::uint32_t v = kernel().vcount();
-    auto code = std::make_shared<std::vector<Pose>>();       // node, its half-step pose
-    for (const Pose &p : *poses) {
-        const TickAnimPose anim = tick_anim_node(rt, p.node);
-        bool set = false;
-        for (std::size_t k = 0; k < 12u && !set; k++) set = std::fabs(anim[k] - p.game[k]) > (k < 4u ? 0.5f : 0.01f);
-        if (!set) continue;
-        TickAnimPose half = p.game;
-        const auto it = g_tick_anim_code_prev.find(p.node);
-        if (it != g_tick_anim_code_prev.end() && v - it->second.first <= 4u) {
-            const TickAnimPose &was = it->second.second;
-            float dot = 0.0f, far = 0.0f;
-            for (std::size_t k = 4; k < 8; k++) dot += was[k] * p.game[k];
-            for (std::size_t k = 0; k < 3; k++) far = std::max(far, std::fabs(was[k] - p.game[k]));
-            if (far < 256.0f)                                  // not a jump
-                for (std::size_t k = 0; k < 12u; k++) half[k] = 0.5f * (p.game[k] + (k >= 4u && k < 8u && dot < 0.0f ? -was[k] : was[k]));
-        }
-        code->push_back({p.node, half});
-        if (std::FILE *const ftf = frame_trace())
-            std::fprintf(ftf, "v%u tickanim node %08X set by game code: %.1f %.1f %.1f, animation %.1f %.1f %.1f, drawn %.1f %.1f %.1f\n", v, p.node, p.game[0], p.game[1], p.game[2], anim[0], anim[1], anim[2], half[0], half[1], half[2]);
-    }
-    if (g_tick_anim_code_prev.size() > 4096) g_tick_anim_code_prev.clear();
-    for (const Pose &p : *poses) g_tick_anim_code_prev[p.node] = {v, p.game};
-    auto evals = std::make_shared<std::vector<Call>>();
-    for (const TickAnimJob &j : *live) {
-        tick_anim_restore(m0, j.input);
-        m0.store32(j.model + 0x54, m0.load32(j.model + 0x54) | 4u);  // exact time, not whole keys
-        Call eval{kAnimEval, {j.model, 0xFFFFu, 0, 0}}; eval.f12 = j.f12; eval.has_f12 = true;
-        evals->push_back(eval);
-    }
-    chain(c0, evals, 0, 0, [&rt, rng, live, code](AllegrexContext &c1b, std::uint32_t) {
-    for (const Pose &p : *code)
-        for (std::uint32_t k = 0; k < 12u; k++) rt.memory().store32(p.node + 0x80u + 4u * k, std::bit_cast<std::uint32_t>(p.game[k]));
-    auto pre = std::make_shared<std::vector<Call>>();
-    for (const TickAnimJob &j : *live) tick_anim_after(rt, *pre, j.actor, j.model);
-    chain(c1b, pre, 0, 0, [&rt, rng](AllegrexContext &c1, std::uint32_t) {
-    g_tick_anim_redrawing = true;
-    kernel().call_guest(c1, kDrawBlock, {0, 0, 0, 0}, [&rt, rng](AllegrexContext &ctx, std::uint32_t) {
-        auto &mm = rt.memory();
-        const std::uint32_t idx = mm.load32(kListIndex) & 1u, list = kListMain + idx * 0x40000u;
-        // Reused every frame: a fresh 256 KiB vector a frame cost a zero fill, allocator churn and page faults.
-        static std::vector<std::uint8_t> keep;
-        keep.resize(0x40000);
-        mm.copy_out(list, std::span<std::uint8_t>(keep.data(), keep.size()));
-        std::vector<Range> refs = list_reads(rt, list, list, list + 0x40000u);
-        std::vector<std::vector<std::uint8_t>> ref_bytes;
-        std::size_t total = 0;
-        for (const Range &r : refs) total += r.hi - r.lo;
-        if (total > 16u * 1024u * 1024u) refs.clear();
-        for (const Range &r : refs) { ref_bytes.emplace_back(r.hi - r.lo); mm.copy_out(r.lo, std::span<std::uint8_t>(ref_bytes.back().data(), r.hi - r.lo)); }
-        if (kernel().end_exclusive()) {
-            if (g_full_copy) mm.copy_in(kUserRam, std::span<const std::uint8_t>(g_ram_saved.data(), g_ram_saved.size()));
-            else g_cow.restore();
-            mm.copy_in(kScratch, std::span<const std::uint8_t>(g_scratch_saved.data(), kScratchSize));
-            vfpu_rng_set(rng);
-        } else {                                                   // another thread ran: RAM kept (as the extra frame does)
-            if (!g_full_copy) g_cow.abandon();
-        }
-        mm.copy_in(list, std::span<const std::uint8_t>(keep.data(), keep.size()));
-        g_tick_anim_refs_game.clear();
-        for (std::size_t i = 0; i < refs.size(); i++) {
-            g_tick_anim_refs_game.emplace_back(refs[i].lo, std::vector<std::uint8_t>(ref_bytes[i].size()));
-            mm.copy_out(refs[i].lo, std::span<std::uint8_t>(g_tick_anim_refs_game.back().second.data(), ref_bytes[i].size()));
-        }
-        // Only now: the ranges can overlap, and all of the game's bytes must be saved first.
-        for (std::size_t i = 0; i < refs.size(); i++) {
-            mm.copy_in(refs[i].lo, std::span<const std::uint8_t>(ref_bytes[i].data(), ref_bytes[i].size()));
-        }
-        if (std::FILE *const ftf = frame_trace()) std::fprintf(ftf, "v%u tickanim real list built again: %08X, %zu ranges kept\n", kernel().vcount(), list, refs.size());
-        g_tick_anim_list_idx = idx;
-        ctx.pc = kH1;                                              // H1 again: it runs that list
-    });
-    });
-    });
-    });
-    return true;
-}
 
 // ---- Auto 30 fps when 60 does not fit: A TEST AID ONLY (AljibaXC) ----
 // Off unless ALJIBAXC_FPS60_AUTO=1. The project is about 60 fps: this is never a default and has no setting.
@@ -4039,11 +3578,6 @@ void smear_copy(psprecomp::Runtime &rt) {
 void note_health_bars(psprecomp::Runtime &rt);
 void boss_bar_half(psprecomp::Runtime &rt, const Summary2D &extra);
 void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
-    // Tick animation: first the real list built again with the half-step poses; then H1 is
-    // entered once more (RAM as the game left it) and runs that list.
-    // The draw block runs on into H1 (it is not a function): the end of that redraw.
-    if (g_tick_anim_redrawing) { g_tick_anim_redrawing = false; c.gpr[2] = 0; c.pc = kCallbackRetPc; return; }
-    if (!g_phase_b && tick_anim_redraw(rt, c)) return;
     timeline(g_phase_b ? "H1 (extra frame)" : "H1: tick 1 done, its list is drawn", kernel().vcount());
     static const bool trace_player_on = std::getenv("ALJIBAXC_TRACE_PLAYER") != nullptr;
     if (!g_phase_b && trace_player_on) trace_player(rt);
@@ -4104,13 +3638,6 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
             if (h.frames < 3) ++h.frames;
         }
         judder_sample(rt, 'A');
-        // The characters' animation counters at this real frame.
-        const std::uint32_t objs[2] = {player00_object(rt), player01_object(rt)};
-        for (int k = 0; k < 2; k++) {
-            if (objs[k] != g_pl_obj[k]) { g_pl_obj[k] = objs[k]; g_pl_now[k] = g_pl_prev[k] = objs[k] ? load_f(rt, objs[k] + kPlayerAnim) : 0; continue; }
-            g_pl_prev[k] = g_pl_now[k];
-            if (objs[k]) g_pl_now[k] = load_f(rt, objs[k] + kPlayerAnim);
-        }
         // Every float of the effect region at this real frame.
         const std::size_t n = (kAnimHi - kAnimLo) / 4;
         g_anim_prev2.swap(g_anim_prev);
@@ -4118,7 +3645,6 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         g_anim_now.resize(n);
         rt.memory().copy_out(kAnimLo, std::span<std::uint8_t>(reinterpret_cast<std::uint8_t *>(g_anim_now.data()), n * 4));
         snapshot_real_nodes(rt);
-        note_late_places(rt, g_late_real, true);
         note_bend_h1(rt);                                       // values the bone callbacks keep (BEND_STATEFUL)
         static const bool trace_hit = std::getenv("ALJIBAXC_TRACE_HITBOXES") != nullptr;   // the game's hit box pools, to learn their layout
         if (trace_hit)
@@ -4148,15 +3674,14 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
             std::fprintf(ftf, "v%u 30 fps frame: cam0 %.2f %.2f %.2f cam1 %.2f %.2f %.2f\n", kernel().vcount(),
                          double(g_cam_now[0][0]), double(g_cam_now[0][1]), double(g_cam_now[0][2]),
                          double(g_cam_now[1][0]), double(g_cam_now[1][1]), double(g_cam_now[1][2]));
-        g_actors.clear(); g_tick_anim_posed.clear(); c.pc = kTrampH1; return;
+        g_actors.clear(); c.pc = kTrampH1; return;
     }
     if (!g_phase_b) {
         // Tick 1's list. As in the original pipeline, a list runs after a buffer swap
         // (the game picks some targets, e.g. its final composite and HUD, for the
         // buffer that will be drawn after the swap): wait for vblank, swap (showing
         // the previous extra frame), then run the list into the new back buffer.
-        const std::uint32_t idx = g_tick_anim_list_idx < 2u ? g_tick_anim_list_idx : rt.memory().load32(kListIndex) & 1u;
-        g_tick_anim_list_idx = 2u;
+        const std::uint32_t idx = rt.memory().load32(kListIndex) & 1u;
         g_real_list_idx = idx;
         if (std::FILE *const ftf = frame_trace()) { std::fprintf(ftf, "v%u real list %08X runs\n", kernel().vcount(), std::uint32_t(kListMain + idx * 0x40000u)); std::fflush(ftf); }
         auto calls = std::make_shared<std::vector<Call>>(std::vector<Call>{
@@ -4166,9 +3691,6 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         set_frame_role(1);                                         // the renderer keeps this frame's poses
         chain(c, calls, 0, 0, [&rt](AllegrexContext &ctx, std::uint32_t) {
             set_frame_role(0);
-            for (const auto &r : g_tick_anim_refs_game)            // tick_anim_redraw: the game's bytes again
-                rt.memory().copy_in(r.first, std::span<const std::uint8_t>(r.second.data(), r.second.size()));
-            g_tick_anim_refs_game.clear();
             rt.memory().store32(kListIndex, 0xFFFFFFFFu);         // run: the next frame start must not run it again
             ctx.pc = kTrampH1;                                     // continue game_frame at H1
         });
@@ -4351,8 +3873,6 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
     }
     g_repeat_real = false;
     g_hold_cut = false;
-    static const bool pose_blend = std::getenv("ALJIBAXC_FPS60_POSE") != nullptr;   // superseded by actor re-animation
-    if (pose_blend) set_frame_role(2);                             // its skinned draws blend with this frame's poses
     g_phase_b = false;
     timeline("extra frame built, RAM restored", kernel().vcount());
     c.gpr[2] = 0;
@@ -4679,18 +4199,6 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     // half way to their next value. ALJIBAXC_FPS60_ANIM=0 turns this off (diagnostics).
     static const bool interp_anim = fix_on("ALJIBAXC_FPS60_ANIM");
     constexpr float anim_step = 0.5f;                              // how far the clocks read ahead in the extra frame
-    // Pose blending: the extra list is built with the characters' NEXT animation frame
-    // (a real pose); the renderer averages its bone matrices with this frame's, giving
-    // the pose half way between. Only while an animation runs (+1.0 per frame).
-    static const bool pose_blend = std::getenv("ALJIBAXC_FPS60_POSE") != nullptr;   // superseded by actor re-animation
-    static const bool trace_pose = std::getenv("ALJIBAXC_TRACE_POSE") != nullptr;
-    static unsigned pose_frames = 0;
-    if (trace_pose && g_pl_obj[0] && ++pose_frames % 15 == 0)
-        std::fprintf(stderr, "[pose] Richter counter %g (previous real frame %g): next pose %s\n", double(g_pl_now[0]),
-                     double(g_pl_prev[0]), g_pl_now[0] - g_pl_prev[0] == 1.0f ? "applied" : "not applied");
-    if (pose_blend)
-        for (int k = 0; k < 2; k++)
-            if (g_pl_obj[k] && g_pl_now[k] - g_pl_prev[k] == 1.0f) jstore_f(rt, g_pl_obj[k] + kPlayerAnim, g_pl_now[k] + 1.0f);
     // Effect particles (0x90-byte records, clock at +0x70: Dracula's fireballs'
     // flames, report_004 at 0x08BB9B00, report_007 at 0x08BB7480): the game moves them once per real frame
     // (+0x00/+0x04/+0x08, x y z), so the extra frame drew them where the last real
@@ -5321,7 +4829,6 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     const std::uint32_t pl = player00_object(rt);
     if (reanim)
         for (const std::uint32_t a : g_actors) {
-            if (g_tick_anim_posed.count(a)) continue;              // posed in tick 2 already (tick_anim)
             const bool ok = add_reanimation(rt, *calls, a, exact_time);
             if (ok) { ++reanimated; richter |= a == pl; }
             if (ftf) ft_actor(rt, 'a', a, ok);
@@ -5471,9 +4978,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         }
     }
     g_probe_tick2.clear();
-    std::vector<std::uint32_t> tick_models;                        // tick_anim's: their pose is the game's own
-    for (const std::uint32_t a : g_tick_anim_posed) if (rt.memory().contains(a, 0x240u)) tick_models.push_back(rt.memory().load32(a + 0x40));
-    g_actors.clear(); g_tick_anim_posed.clear();
+    g_actors.clear();
     g_noanim.clear();
     // Diagnostics (ALJIBAXC_TRACE_REANIM_WRITES=1): every ~2 s, list what the re-animation
     // wrote (copy-on-write snapshot, before the draw block), with Richter's object.
@@ -5526,7 +5031,6 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
             auto &m = rt.memory();
             if (!m.contains(a, 0x240u) || (m.load32(a + 0x130) & 1u) == 0u) continue;
             const std::uint32_t model = m.load32(a + 0x40);
-            if (std::any_of(tick_models.begin(), tick_models.end(), [&](std::uint32_t x) { return x == model; })) continue;  // tick_anim's
             if (std::find(shells.begin(), shells.end(), model) != shells.end()) continue;                                    // turtle_shells'
             if (!model || std::any_of(snaps->begin(), snaps->end(), [&](const NodeSnap &n) { return n.model == model; })) continue;
             const std::size_t first = snaps->size();
@@ -5881,7 +5385,6 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
             chain(ctx2, attached_calls, 0, 0, [&rt, run_draw](AllegrexContext &ctx3, std::uint32_t) {
                 run_blend_jobs(rt);
                 note_held_places(rt);
-                note_late_places(rt, g_late_extra, false);
                 trace_model_nodes(rt, 'E');
                 judder_sample(rt, 'B');
                 run_draw(ctx3);
@@ -6178,10 +5681,8 @@ void fps60_set_drawing_extra(bool extra) { g_drawing_extra = extra; }
 bool fps60_bone_keyed() {
     // ALJIBAXC_FPS60_BONE_KEY=0: a bone matrix's history by its place in the list, as
     // before (report_018: flames appearing as a skeleton burned moved its bones onto
-    // other histories, and they were drawn at 30 fps). The whole-skeleton pass
-    // (ALJIBAXC_FPS60_BONE_SKELETON=1) needs the places.
-    static const bool on = fix_on("ALJIBAXC_FPS60_BONE_KEY") &&
-                           !(std::getenv("ALJIBAXC_FPS60_BONE_SKELETON") && std::string(std::getenv("ALJIBAXC_FPS60_BONE_SKELETON")) == "1");
+    // other histories, and they were drawn at 30 fps).
+    static const bool on = fix_on("ALJIBAXC_FPS60_BONE_KEY");
     return on;
 }
 static unsigned g_bone_cleared_frame = 0;
@@ -6329,119 +5830,9 @@ bool fps60_backdrop(std::uint32_t texture, const float at[3], const float view[1
 }
 
 namespace {
-constexpr unsigned kScytheBones = 5, kBoneMatrixWords = 12;
-using ScythePalette = std::array<std::uint32_t, kScytheBones * kBoneMatrixWords>;
-struct ScytheHistory {
-    std::uint32_t task{}, model{};
-    unsigned frame{}, samples{};
-    ScythePalette current{}, previous{}, older{}, oldest{};
-} g_scythe;
 
 float scythe_float(std::uint32_t word) { return std::bit_cast<float>(word << 8); }
-bool trace_scythe_fix() {
-    static const bool on = std::getenv("ALJIBAXC_TRACE_SCYTHE_FIX") != nullptr ||
-                           std::getenv("ALJIBAXC_TRACE_SCYTHE_UPLOAD") != nullptr;
-    return on;
-}
 }  // namespace
-
-bool fps60_scythe_bones(psprecomp::Runtime &rt, std::uint32_t pc, std::uint32_t stall,
-                        bool extra, std::uint32_t *out) {
-    auto &h = g_scythe;
-    if (!g_frame_at_60 || g_after_cut_frame) return false;
-    const auto packet = (pc & 0x0FFFFFFFu) - 8u;
-    const unsigned v = kernel().vcount();
-    auto &m = rt.memory();
-    unsigned remaining = 512;
-    std::uint32_t task = 0, model = 0;
-    for (auto t = m.load32(kBase + 0x2EE950); remaining && t && m.contains(t, 0x84u);
-         t = m.load32(t + 4u), --remaining) {
-        const auto vt = m.load32(t);
-        if (!vt || !m.contains(vt, 0x1Cu) || m.load32(vt + 0x14u) != 0x08893A74u ||
-            m.load32(vt + 0x18u) != 0x08892620u) continue;
-        if (task) return false; // ambiguous owner
-        // The draw thunk receives task+40, but that is a controller. The
-        // render actor reported by the task is at task+320.
-        if (!m.contains(t, 0x324u)) continue;
-        const auto actor = m.load32(t + 0x320u);
-        if (!actor || !m.contains(actor, 0x44u)) continue;
-        task = t;
-        model = m.load32(actor + 0x40u);
-        if (!model || !m.contains(model, 0x30u)) return false;
-    }
-    if (!task || !model || task != h.task || model != h.model) {
-        h = {};
-        if (!task || !model || extra) return false;
-        h.task = task;
-        h.model = model;
-        if (trace_scythe_fix())
-            std::fprintf(stderr, "[scythe-fragments] matched task %08X model %08X packet %08X at v%u\n",
-                         task, model, packet, v);
-    }
-    constexpr unsigned stride = (kBoneMatrixWords + 1) * 4;
-    if (!m.contains(packet, 4 + kScytheBones * stride) ||
-        (stall && (stall & 0x0FFFFFFFu) >= packet && (stall & 0x0FFFFFFFu) < packet + 4 + kScytheBones * stride)) return false;
-    ScythePalette raw;
-    for (unsigned b = 0; b < kScytheBones; ++b) {
-        const unsigned at = packet + 4 + b * stride;
-        if (m.load32(at) != (0x2A000000u | b * kBoneMatrixWords)) return false;
-        for (unsigned j = 0; j < kBoneMatrixWords; ++j) {
-            const auto word = m.load32(at + 4 + j * 4);
-            if (word >> 24 != 0x2Bu || !std::isfinite(scythe_float(word))) return false;
-            raw[b * kBoneMatrixWords + j] = word & 0xFFFFFFu;
-        }
-    }
-    bool separated = false;
-    for (unsigned b = 1; b < kScytheBones; ++b)
-        for (unsigned j = 9; j < 12; ++j)
-            separated |= scythe_float(raw[b * kBoneMatrixWords + j]) != scythe_float(raw[j]);
-    if (!extra) {
-        if (!separated) h.samples = 0;
-        else if (!h.samples || v != h.frame) {
-            if (!h.samples || v - h.frame > 4u) h.samples = 0;
-            h.oldest = h.older;
-            h.older = h.previous;
-            h.previous = h.current;
-            h.current = raw;
-            h.samples = std::min(h.samples + 1u, 4u);
-        }
-        h.frame = v;
-        return false; // regular frames still update the general bone history
-    }
-    if (!separated || !h.samples || v - h.frame > 4u || raw != h.current) return false;
-    if (trace_scythe_fix()) std::fprintf(stderr, "[scythe-fragments] v%u flight poses %u\n", v, h.samples);
-    std::copy(raw.begin(), raw.end(), out);
-    if (h.samples == 1) return true; // no valid motion history on the first flight pose
-    const auto encode = [](float f) { return std::bit_cast<std::uint32_t>(f) >> 8; };
-    for (unsigned b = 0; b < kScytheBones; ++b) {
-        const unsigned i = b * kBoneMatrixWords;
-        float a[12]{}, c[12]{}, o[12]{}, rotated[12]{};
-        for (unsigned r = 0; r < 3; ++r)
-            for (unsigned j = 0; j < 3; ++j) {
-                a[r * 4 + j] = scythe_float(h.previous[i + r * 3 + j]);
-                c[r * 4 + j] = rotated[r * 4 + j] = scythe_float(raw[i + r * 3 + j]);
-                o[r * 4 + j] = scythe_float(h.older[i + r * 3 + j]);
-            }
-        const double turn = turn_angle(a, c), last = turn_angle(o, a);
-        // A fragment that disappears changes its pose abruptly. Keep the new
-        // pose and avoid carrying acceleration across that discontinuity.
-        const auto steady_turn = [](double previous, double current) {
-            return previous > 0.5 && current <= 2 * previous + 5 && current >= 0.5 * previous - 5;
-        };
-        if (!(turn > 0.5 && turn < 170.0) || (h.samples >= 3 && !steady_turn(last, turn))) continue;
-        half_turn_on(a, c, rotated);
-        for (unsigned r = 0; r < 3; ++r)
-            for (unsigned j = 0; j < 3; ++j) out[i + r * 3 + j] = encode(rotated[r * 4 + j]);
-        for (unsigned j = 9; j < 12; ++j) {
-            const float now = scythe_float(raw[i + j]), prev = scythe_float(h.previous[i + j]);
-            const float before = scythe_float(h.older[i + j]);
-            float predicted = h.samples >= 3 ? now + 0.875f * (now - prev) - 0.375f * (prev - before)
-                                             : now + 0.5f * (now - prev);
-            out[i + j] = encode(predicted);
-        }
-    }
-    return true;
-}
 
 // A bone matrix put on in straight lines is still the same shape: its three axes keep
 // their lengths (within 5%). Found with the test harness: at the stage 0 cut
@@ -6496,30 +5887,6 @@ static void judge_bodies() {
         g_body_shift[b.index] = {0.5f * o.sum[0] / float(o.size), 0.5f * o.sum[1] / float(o.size), 0.5f * o.sum[2] / float(o.size)};
     }
 }
-// A late model's bones (see late_model): the real list gets the previous real frame's
-// matrices, the extra list the middle of the previous and the latest. False: no steady
-// history, the bones stay as the list has them.
-bool late_bones(std::vector<BoneWord> &words, std::uint32_t index, unsigned n, unsigned v, std::uint32_t *out, bool extra) {
-    const auto f = [](std::uint32_t x) { float r; const std::uint32_t b = x << 8; std::memcpy(&r, &b, 4); return r; };
-    const auto bits24 = [](float x) { std::uint32_t bits; std::memcpy(&bits, &x, 4); return (bits >> 8) & 0xFFFFFFu; };
-    std::vector<std::uint32_t> res(out, out + n);
-    for (unsigned m = 0; m < n; m += 12u) {
-        float A[12], B[12];
-        double d = 0;
-        for (unsigned k = 0; k < 12u; ++k) {
-            const BoneWord &w = words[index + m + k];
-            if (v - w.cur_v > 4u || w.cur_v <= w.prev_v || w.cur_v - w.prev_v > 4u) return false;
-            A[k] = f(w.prev); B[k] = f(w.cur);
-            if (!std::isfinite(A[k]) || !std::isfinite(B[k])) return false;
-            d += std::fabs(B[k] - A[k]);
-        }
-        if (d > 1500.0) return false;                       // a different bone, or a jump
-        if (!extra || g_late_hold) for (unsigned k = 0; k < 12u; ++k) res[m + k] = words[index + m + k].prev;
-        else { float M[12]; mid_bone(A, B, M); for (unsigned k = 0; k < 12u; ++k) res[m + k] = bits24(M[k]); }
-    }
-    std::copy(res.begin(), res.end(), out);
-    return true;
-}
 void fps60_bone_block(std::uint32_t index, const std::uint32_t *in, std::uint32_t *out, unsigned n, bool extra_list,
                       const float *pivot, std::uint32_t body) {
     static const int mode = [] { const char *e = std::getenv("ALJIBAXC_FPS60_BONE_EXTRAPOLATE"); return !e ? (corrections_on() ? 1 : 0) : std::string(e) == "1" ? 1 : std::string(e) == "2" ? -1 : 0; }();
@@ -6568,7 +5935,6 @@ void fps60_bone_block(std::uint32_t index, const std::uint32_t *in, std::uint32_
             if (w.cur_v != v) { w.older = w.prev; w.older_v = w.prev_v; w.prev = w.cur; w.prev_v = w.cur_v; }
             w.cur = out[k]; w.cur_v = v; w.cur_frame = g_real_frame;
         }
-        if (g_late_bones && n % 12u == 0u) late_bones(words, index, n, v, out, false);
         static const bool body_on = fix_on("ALJIBAXC_FPS60_BONE_BODY");
         if (body_on && pivot && n == 12u) {
             if (g_body_judged || g_body.size() >= 4096u) { g_body.clear(); g_body_judged = false; }
@@ -6596,7 +5962,6 @@ void fps60_bone_block(std::uint32_t index, const std::uint32_t *in, std::uint32_
     if (trace) ++n_extra;
     if (mode == 0 || (mode < 0 && !code_posed_drawn())) return;
     if (g_hold_all_bones) return;
-    if (!g_hold_bones && g_late_bones && n % 12u == 0u && late_bones(words, index, n, v, out, true)) return;
     if (g_hold_bones) {
         ++g_held_bone_blocks;
         return;
@@ -6785,73 +6150,6 @@ void fps60_bone_block(std::uint32_t index, const std::uint32_t *in, std::uint32_
     }
     ++g_bp_halved;
     if (trace) ++n_halved;
-}
-// A whole skeleton of the extra list at once (all the bone matrices uploaded before
-// a draw; hle_av reads them ahead). The bone pass judged each matrix on its own: in
-// cutscene animations the second tick moves some of a body's bones in some frames
-// and not others (a repeating pattern: the bone log of the stage 0 session), so
-// guessed and game-posed bones met in one body and a limb came apart for a frame
-// (Richter's leg on the cart, his arm, the scythe in Death's hands). Now one choice
-// for the whole body:
-// - a bone jumped (a cut, a snap) or has no steady history: all as the extra list has them;
-// - any bone that moved between the real frames was left by the second tick as the
-//   real frame had it: the body is posed on whole frames: every bone half a step on
-//   from its last two real frames (A(n) + (A(n) - A(n-1)) / 2);
-// - otherwise the second tick posed it: kept (all of it a full step ahead: half way).
-// Returns false when it cannot judge (then the matrices go one by one, as before).
-// ALJIBAXC_FPS60_BONE_SKELETON=1: on (off by default, see below).
-bool fps60_bone_skeleton(std::uint32_t index, const std::uint32_t *in, std::uint32_t *out, unsigned n) {
-    // OFF by default since its test: bones of fast-turning limbs (the horses' legs at a
-    // gallop) put half a step on as straight lines broke the bodies apart. =1: on.
-    static const bool on = [] { const char *e = std::getenv("ALJIBAXC_FPS60_BONE_SKELETON"); return e && std::string(e) == "1"; }();
-    static const int mode = [] { const char *e = std::getenv("ALJIBAXC_FPS60_BONE_EXTRAPOLATE"); return !e ? (corrections_on() ? 1 : 0) : std::string(e) == "1" ? 1 : std::string(e) == "2" ? -1 : 0; }();
-    if (!on || mode == 0 || n == 0u || n % 12u != 0u || index + n > g_bone_words.size()) return false;
-    const unsigned v = kernel().vcount();
-    const auto f = [](std::uint32_t x) { float r; const std::uint32_t b = x << 8; std::memcpy(&r, &b, 4); return r; };
-    const auto bits24 = [](float x) { std::uint32_t bits; std::memcpy(&bits, &x, 4); return (bits >> 8) & 0xFFFFFFu; };
-    const auto near = [](unsigned a, unsigned b) { return a > b && a - b <= 4u; };
-    for (unsigned k = 0; k < n; ++k) out[k] = in[k] & 0xFFFFFFu;
-    bool any_left = false, all_ahead = true, any_moving = false;
-    for (unsigned m = 0; m < n; m += 12u) {
-        bool same = true, timed = true, timed3 = true;
-        float step = 0, step0 = 0, ahead = 0, dot = 0;
-        for (unsigned k = m; k < m + 12u; ++k) {
-            const BoneWord &w = g_bone_words[index + k];
-            if (out[k] != w.cur) same = false;
-            if (v - w.cur_v > 4u || !near(w.cur_v, w.prev_v)) timed = false;
-            if (!near(w.prev_v, w.older_v)) timed3 = false;
-            const float o = f(w.older), a = f(w.prev), b = f(w.cur), e = f(out[k]);
-            if (!std::isfinite(o) || !std::isfinite(a) || !std::isfinite(b) || !std::isfinite(e)) return false;
-            step += std::fabs(b - a); step0 += std::fabs(a - o); ahead += std::fabs(e - b); dot += (e - b) * (b - a);
-        }
-        if (!timed) return false;                                  // new, or not drawn the frames before: one by one
-        if (step == 0.0f) continue;                                // still: whatever the list has
-        any_moving = true;
-        if (!timed3 || step > 3.0f * step0 + 1e-4f) { ++g_bp_cut; return true; }   // a jump: the body as the list has it
-        if (same) any_left = true;
-        if (same || ahead < 0.8f * step || ahead > 1.25f * step || dot < 0.8f * ahead * step) all_ahead = false;
-    }
-    if (!any_moving) return true;
-    if (g_after_cut_frame) { ++g_bp_cut; return true; }
-    if (any_left) {                                                // posed on whole frames: all bones half a step on
-        for (unsigned k = 0; k < n; ++k) {
-            const BoneWord &w = g_bone_words[index + k];
-            const float a = f(w.prev), b = f(w.cur);
-            out[k] = bits24(b + 0.5f * (b - a));
-        }
-        g_bp_done += n / 12u;
-        return true;
-    }
-    if (all_ahead) {                                               // the next real frame's pose, early: half way
-        for (unsigned k = 0; k < n; ++k) {
-            const float b = f(g_bone_words[index + k].cur), e = f(out[k]);
-            out[k] = bits24(b + 0.5f * (e - b));
-        }
-        g_bp_halved += n / 12u;
-        return true;
-    }
-    g_bp_moved += n / 12u;                                         // the second tick posed it: kept
-    return true;
 }
 // A held extra frame (see hook_h1): the real frame stays on screen for both vblanks.
 // A present shows the buffer that was on display before that vblank's flip, so
@@ -7042,45 +6340,12 @@ void fps60_matrix_block(int kind, std::uint32_t index, const std::uint32_t *in, 
     // A crow feather that feather_step put half way: the game drew it there, left as drawn.
     // (Its world matrix: no bone matrices of an earlier model's follow it.)
     if (extra_list && g_feathers_stepped && kind == 0 && n == 12u && feather_of(out, kernel().vcount() * 2u + 1u)) {
-        g_hold_bones = false; g_late_bones = false; g_late_world = nullptr; g_late_hold = false;
+        g_hold_bones = false;
         return;
     }
     if (kind == 0 && n == 12u) {   // a held model's world matrix: its bone matrices follow (hold_off_path_models)
         g_hold_bones = false;
-        g_late_bones = false;
         const unsigned v = kernel().vcount();
-        g_late_world = nullptr;
-        g_late_hold = false;
-        for (const auto &p : extra_list ? g_late_extra : g_late_real)
-            if (g_frame_at_60 && out[9] == p.place[0] && out[10] == p.place[1] && out[11] == p.place[2]) { g_late_bones = true; g_late_world = &p; if (extra_list) { const auto pp = g_late_pop.find(p.root_actor); g_late_hold = pp != g_late_pop.end() && pp->second; } break; }
-        if (g_late_world && g_late_world->child) {   // a piece on the soldier: its world matrix is late as well (the soldier's place is not)
-            const LateActor &l = *g_late_world;
-            const auto f = [](std::uint32_t x) { float r; const std::uint32_t b = x << 8; std::memcpy(&r, &b, 4); return r; };
-            const auto bits24 = [](float x) { std::uint32_t bits; std::memcpy(&bits, &x, 4); return (bits >> 8) & 0xFFFFFFu; };
-            LateHist &h = g_late_hist[l.actor];
-            if (g_late_hist.size() > 256u) g_late_hist.clear();
-            float cur[12];
-            for (unsigned k = 0; k < 12u; k++) cur[k] = f(out[k]);
-            if (!extra_list) {
-                if (h.cur_v != v) {
-                    std::memcpy(h.prev, h.cur, sizeof h.prev); std::memcpy(h.rp_prev, h.rp_cur, sizeof h.rp_prev); h.prev_v = h.cur_v; h.cur_v = v;
-                    std::memcpy(h.cur, cur, sizeof h.cur); std::memcpy(h.rp_cur, l.root, sizeof h.rp_cur);
-                }
-            }
-            const bool steady = h.prev_v != 0u && h.cur_v > h.prev_v && h.cur_v - h.prev_v <= 4u && v >= h.cur_v && v - h.cur_v <= 4u;
-            float d = 0;
-            for (unsigned k = 0; k < 3u; k++) d += std::fabs(h.rp_cur[k] - h.rp_prev[k]);
-            if (steady && d < 200.0f) {
-                float M[12];
-                float root_then[3];
-                if (!extra_list || g_late_hold) { std::memcpy(M, h.prev, sizeof M); for (unsigned k = 0; k < 3u; k++) root_then[k] = h.rp_prev[k]; }
-                else { mid_bone(h.prev, h.cur, M); for (unsigned k = 0; k < 3u; k++) root_then[k] = 0.5f * (h.rp_prev[k] + h.rp_cur[k]); }
-                for (unsigned k = 0; k < 3u; k++) M[9 + k] += l.root[k] - root_then[k];
-                for (unsigned k = 0; k < 12u; k++) out[k] = bits24(M[k]);
-                if (std::FILE *const ftf = frame_trace()) std::fprintf(ftf, "v%u late piece %08X world: %s\n", v, l.actor, extra_list ? "middle" : "the real frame before");
-            }
-            return;
-        }
         if (!extra_list) {
             if (g_real_world_v != v) { g_real_world.clear(); g_real_world_v = v; }
             if (g_real_world.size() < 4096) {
@@ -7401,7 +6666,6 @@ bool install_fps60(psprecomp::Runtime &rt) {
     rt.register_function(kH1, &hook_h1, "fps60_h1");
     kernel().set_exclusive_broken_hook([](const char *thread) { g_lock_broken_by = thread ? thread : "?"; });
     rt.register_function(kH2, &hook_h2, "fps60_h2");
-    g_scythe = {};
     // Actors' in-between poses: the tick-2 animation skip in func_00039360.
     g_orig_actor_tick2 = rt.lookup_function(kActorTick2);
     if (g_orig_actor_tick2) rt.register_function(kActorTick2, &hook_actor_tick2, "fps60_actor_tick2");

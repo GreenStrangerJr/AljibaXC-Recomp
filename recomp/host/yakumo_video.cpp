@@ -290,30 +290,11 @@ void YakumoVideo::apply_settings() {
     }
 }
 
-// The extra game frame (fps60_mode 1) shows: ..., B(n-1), A(n) drawn after
-// tick 1, B(n) drawn after tick 2. The game's poses do not advance evenly
-// between them: measured (ALJIBAXC_TRACE_POSE, Stage 1, Richter and enemies) the
-// extra frame B covers about a third of each two-frame step and A the other
-// two thirds, whatever the animation clocks read - steps of 1/3 and 2/3 in
-// turn, which shakes. Positions are in the world matrix (the bones are the
-// model's own), so the poses can be evened out alone: A(n) is drawn with each
-// mesh's bones at B(n-1) + y (A(n) - B(n-1)), y = 0.5 / (1 - share), so that
-// both steps are half of the two-frame step (share 1/3: y = 3/4; a pose that
-// repeats, share 0: y = 1/2; already even, share 1/2: y = 1, unchanged).
-// share is measured per mesh from the frames before. Meshes are matched by
-// vertex address and order of drawing. ALJIBAXC_FPS60_POSE_EVEN=0: off.
-void YakumoVideo::on_frame_role(int role) {
-    if (role == pose_role_) return;
-    pose_seen_.clear();
-    pose_role_ = role;
-    if (role == 1 && ++pose_frame_ % 600u == 0u)                     // forget meshes not drawn for a while
-        for (auto it = pose_tracks_.begin(); it != pose_tracks_.end();)
-            it = pose_frame_ - it->second.seen > 600u ? pose_tracks_.erase(it) : std::next(it);
-}
+// The frame's role (fps60: 1 = after tick 1, 0 = otherwise), for the pose trace.
+void YakumoVideo::on_frame_role(int role) { pose_role_ = role; }
 
 void YakumoVideo::smooth_pose(std::uint32_t address, std::uint32_t type, float *bones, const float *world, const float *view) {
-    even_pose(address, type, bones);
-    // ALJIBAXC_TRACE_POSE: the bones as drawn (after even_pose), and where the
+    // ALJIBAXC_TRACE_POSE: the bones as drawn, and where the
     // frame's first skinned mesh is in eye space (view * world origin).
     static const bool trace = std::getenv("ALJIBAXC_TRACE_POSE") != nullptr;
     if (trace) {
@@ -338,51 +319,6 @@ void YakumoVideo::smooth_pose(std::uint32_t address, std::uint32_t type, float *
         }
         trace_eye_set_ = true;
     }
-}
-
-void YakumoVideo::even_pose(std::uint32_t address, std::uint32_t type, float *bones) {
-
-    // Off unless ALJIBAXC_FPS60_POSE_EVEN=1: in the user's test (run8) it made no
-    // visible difference and the drawn poses came out less even (26%), so the
-    // matching of meshes between frames is in doubt (instances of one model).
-    static const bool enabled = [] { const char *e = std::getenv("ALJIBAXC_FPS60_POSE_EVEN"); return e && std::string(e) == "1"; }();
-    if (!enabled || (pose_role_ != 0 && pose_role_ != 1)) return;
-    const std::uint32_t used = (((type >> 14u) & 7u) + 1u) * 12u;          // floats of the bones the mesh uses
-    const std::uint64_t key = (std::uint64_t(address) << 16) | (pose_seen_[address]++ & 0xFFFFu);
-    PoseTrack &track = pose_tracks_[key];
-    ++poses_seen_;
-    float step = 0.0f;
-    bool cut = track.last_role < 0;
-    for (std::uint32_t i = 0; i < used; ++i) step += std::fabs(bones[i] - track.last[i]);
-    for (std::uint32_t b = 0; b < used && !cut; b += 12u)            // a new animation far off, or another mesh
-        for (std::uint32_t k = 9u; k < 12u; ++k)
-            if (std::fabs(track.last[b + k] - bones[b + k]) > 48.0f) cut = true;
-    const bool consecutive = !cut && track.seen + 1u >= pose_frame_ && track.last_role != pose_role_;
-    if (pose_role_ == 0) {                                             // B: how much of the step it covered
-        if (consecutive && track.last_role == 1 && track.step_a + step > 0.0f) {
-            const float share = step / (track.step_a + step);
-            track.share = track.has_share ? track.share * 0.7f + share * 0.3f : share;
-            track.has_share = true;
-        }
-        std::copy(bones, bones + 96, track.last.begin());
-        track.last_role = 0;
-        track.seen = pose_frame_;
-        ++poses_b_;
-        return;
-    }
-    // A: evened out from the B before it.
-    std::array<float, 96> raw{};
-    std::copy(bones, bones + 96, raw.begin());
-    track.step_a = consecutive ? step : 0.0f;
-    if (consecutive && track.has_share && track.share < 0.49f) {
-        const float y = std::clamp(0.5f / (1.0f - track.share), 0.5f, 1.0f);
-        for (std::uint32_t i = 0; i < used; ++i) bones[i] = track.last[i] + y * (raw[i] - track.last[i]);
-        ++poses_smoothed_;
-        if (track.share < 0.02f) ++poses_b_repeated_;
-    }
-    track.last = raw;
-    track.last_role = 1;
-    track.seen = pose_frame_;
 }
 
 void YakumoVideo::trace_pose_frame() {
@@ -462,12 +398,9 @@ void YakumoVideo::present(std::uint32_t fb, std::uint32_t width, std::uint32_t f
     window_.extra += fps60_extra_frames_active() ? 1u : 0u;
     if (window_.presents >= 120u) {
         std::fprintf(stderr, "[gpu] status: %u vblanks: %u flips (gap %u/%u vblanks), %u new frames shown, %u in-between presents; "
-                             "interpolation on %u, hybrid extra frame %u; framerate %d, fps60_mode %d; poses evened %llu of %llu (repeating %llu; extra-frame poses %llu)\n",
+                             "interpolation on %u, hybrid extra frame %u; framerate %d, fps60_mode %d\n",
                      window_.presents, window_.flips, flip_gap_[0], flip_gap_[1], window_.news, window_.betweens,
-                     window_.interp, window_.extra, settings().framerate, settings().fps60_mode,
-                     (unsigned long long)poses_smoothed_, (unsigned long long)poses_seen_,
-                     (unsigned long long)poses_b_repeated_, (unsigned long long)poses_b_);
-        poses_smoothed_ = poses_seen_ = poses_b_ = poses_b_repeated_ = 0;
+                     window_.interp, window_.extra, settings().framerate, settings().fps60_mode);
         window_ = {};
     }
     if (hold) {

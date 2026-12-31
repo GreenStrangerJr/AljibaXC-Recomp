@@ -101,22 +101,12 @@ private:
     bool interpolating_ = false;  // Yakumo's frame interpolation is on
     int applied_res_ = -1;        // gpu_res as last applied
     int applied_tex_ = -1, applied_screen_ = -1, applied_aspect_ = -1, applied_2d_ = -1;
-    // 60 fps (extra game frame): the game poses its characters only in the
-    // first of its two logic ticks, so every second frame repeated a pose. The
-    // tick-1 frame (role 1) is drawn with each skinned mesh's bones half way
-    // between the previous frame's pose and its own (see on_frame_role).
+    // 60 fps (extra game frame): the frame's role (1 = after tick 1) and each
+    // skinned mesh's bones, for the pose trace (ALJIBAXC_TRACE_POSE). The bones
+    // are drawn as the game made them.
     void on_frame_role(int role);
     void smooth_pose(std::uint32_t vertex_address, std::uint32_t vertex_type, float *bones, const float *world, const float *view);
-    void even_pose(std::uint32_t vertex_address, std::uint32_t vertex_type, float *bones);
     int pose_role_ = 0;
-    // Per skinned mesh: its last bones as the game drew them, which frame kind
-    // they were from, the last tick-1 step, and the share of a two-frame step
-    // the extra frame covers (smoothed).
-    struct PoseTrack { std::array<float, 96> last{}; int last_role = -1; float step_a = 0.0f; float share = 0.0f; bool has_share = false; std::uint32_t seen = 0; };
-    std::unordered_map<std::uint64_t, PoseTrack> pose_tracks_;
-    std::uint32_t pose_frame_ = 0;
-    std::unordered_map<std::uint32_t, std::uint32_t> pose_seen_;   // occurrences of a mesh this frame
-    std::uint64_t poses_smoothed_ = 0, poses_seen_ = 0, poses_b_ = 0, poses_b_repeated_ = 0;
     // ALJIBAXC_TRACE_POSE=1: per shown frame, how much the skinned meshes' bones
     // changed since the frame before (and the frame's role), 1200 lines.
     std::unordered_map<std::uint64_t, std::array<float, 96>> trace_prev_, trace_now_;

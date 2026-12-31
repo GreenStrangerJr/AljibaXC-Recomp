@@ -75,7 +75,6 @@ struct GeList {
     std::unordered_map<std::uint64_t, std::uint32_t> uv_seen;     // (texture, U or V) so far in this list
     std::uint32_t bone_out[12]{}; unsigned bone_left{}, bone_pos{};   // a bone matrix's words, judged together (fps60_bone_block)
     std::uint32_t mat_words[2]{}, mat_out[2][12]{}; unsigned mat_left[2]{}, mat_pos[2]{};   // world and view matrices the same way (fps60_matrix_block)
-    std::vector<std::uint32_t> skel_out; unsigned skel_left{}, skel_pos{};   // an extra list's whole skeleton, judged together (fps60_bone_skeleton)
     std::uint32_t finish_data{};
     int cb{-1};
 };
@@ -86,54 +85,6 @@ std::uint64_t g_prims = 0;
 std::uint32_t g_fb_addr = 0, g_fb_width = 512, g_fb_fmt = 3;
 
 std::uint32_t phys(std::uint32_t a) { return a & 0x0FFFFFFFu; }
-
-// Recognize the scythe's draw packet by the mesh's command layout. Follow
-// calls and returns because the bone palette can live in a cached sublist.
-bool scythe_mesh_follows(psprecomp::GuestMemory &m, const GeList &l, std::uint32_t first) {
-    constexpr unsigned palette_bytes = (5u * 13u - 1u) * 4u;
-    if (!m.contains(phys(first) - 4u, palette_bytes + 4u)) return false;
-    for (unsigned b = 0; b < 5; ++b) {
-        const auto at = phys(first) - 4u + b * 52u;
-        if (m.load32(at) != (0x2A000000u | b * 12u) || m.load32(at + 48u) >> 24 != 0x2Bu) return false;
-    }
-    auto stack = l.stack;
-    auto base = l.base, offset = l.offset, type = l.vertex_type;
-    auto pc = first + palette_bytes;
-    unsigned strips = 0;
-    for (unsigned steps = 0; steps < 2048; ++steps) {
-        const auto at = phys(pc);
-        if ((l.stall && at == phys(l.stall)) || !m.contains(at, 4)) return false;
-        const auto w = m.load32(at), cmd = w >> 24, d = w & 0xFFFFFFu;
-        pc += 4;
-        switch (cmd) {
-        case 0x04:
-            if (!(type & 0x600u) || ((type >> 14) & 7u) != 4u || (type & 0x800000u)) return false;
-            if (strips == 66u) return (d & 0xFFFFu) == 36u;
-            if ((d & 0xFFFFu) != 4u) return false;
-            ++strips;
-            break;
-        case 0x08: pc = ((base | d) + offset) & ~3u; break;
-        case 0x0A:
-            if (stack.size() >= 32) return false;
-            stack.push_back(pc);
-            pc = ((base | d) + offset) & ~3u;
-            break;
-        case 0x0B:
-            if (stack.empty()) return false;
-            pc = stack.back();
-            stack.pop_back();
-            break;
-        case 0x0C: case 0x0E: case 0x0F: case 0x2A: case 0x2B: return false;
-        case 0x10: base = (d << 8) & 0x0F000000u; break;
-        case 0x12: type = d; break;
-        case 0x13: offset = d << 8; break;
-        case 0x14: offset = at; break;
-        case 0x3A: if (strips) return false; break;
-        default: break;
-        }
-    }
-    return false;
-}
 
 // The mesh a world matrix is used for (60 fps matrix pass): from `pc` (just after
 // the matrix's words), the first primitive drawn before another world matrix,
@@ -306,10 +257,10 @@ void ge_run(Runtime &rt, int id) {
         case 0x13: l.offset = data << 8; if (drawcap_on()) drawcap_command(m, here, cmd, data, l.extra || l.extra_draw); g_video->ge_command(here, cmd, data); break;                   // OFFSET_ADDR
         case 0x14: l.offset = here; if (drawcap_on()) drawcap_command(m, here, cmd, data, l.extra || l.extra_draw); g_video->ge_command(here, cmd, data); break;                        // ORIGIN
         case 0x08: l.pc = target(); break;                        // JUMP
-        case 0x0A: l.stack.push_back(l.pc); l.pc = target(); if (!l.extra_draw && fps60_is_extra_list_call(l.pc)) { l.extra_draw = true; l.extra_depth = l.stack.size(); l.bone_words = 0; l.bone_seen.clear(); l.uv_seen.clear(); l.bone_left = 0; l.skel_left = 0; l.mat_words[0] = l.mat_words[1] = 0; l.mat_left[0] = l.mat_left[1] = 0; } break;   // CALL
+        case 0x0A: l.stack.push_back(l.pc); l.pc = target(); if (!l.extra_draw && fps60_is_extra_list_call(l.pc)) { l.extra_draw = true; l.extra_depth = l.stack.size(); l.bone_words = 0; l.bone_seen.clear(); l.uv_seen.clear(); l.bone_left = 0; l.mat_words[0] = l.mat_words[1] = 0; l.mat_left[0] = l.mat_left[1] = 0; } break;   // CALL
         case 0x0B:                                                // RET
             if (!l.stack.empty()) { l.pc = l.stack.back(); l.stack.pop_back(); }
-            if (l.extra_draw && l.stack.size() < l.extra_depth) { l.extra_draw = false; l.bone_words = 0; l.bone_seen.clear(); l.uv_seen.clear(); l.bone_left = 0; l.skel_left = 0; l.mat_words[0] = l.mat_words[1] = 0; l.mat_left[0] = l.mat_left[1] = 0; fps60_extra_list_done(); }   // out of the extra list
+            if (l.extra_draw && l.stack.size() < l.extra_depth) { l.extra_draw = false; l.bone_words = 0; l.bone_seen.clear(); l.uv_seen.clear(); l.bone_left = 0; l.mat_words[0] = l.mat_words[1] = 0; l.mat_left[0] = l.mat_left[1] = 0; fps60_extra_list_done(); }   // out of the extra list
             break;
         case 0x0E: {                                              // SIGNAL (+ END)
             auto it = g_ge_cbs.find(l.cb);
@@ -346,20 +297,6 @@ void ge_run(Runtime &rt, int id) {
                 l.bone_left = 0;
                 l.bone_number = data & 0x7Fu;
                 if (l.bones_drawn) { l.bones_drawn = false; l.bones_new = false; }
-                if ((l.extra || l.extra_draw) && l.skel_left == 0) {
-                    // The extra list: all bone words up to the draw, read ahead, judged as one body.
-                    std::uint32_t in[768]; unsigned n = 0;
-                    for (std::uint32_t at = l.pc; n < 768u; at += 4u) {
-                        if (l.stall && phys(at) == phys(l.stall)) { n = 0; break; }   // not written yet
-                        const std::uint32_t w = m.load32(phys(at)), c = w >> 24;
-                        if (c == 0x2B) in[n++] = w;
-                        else if (c == 0x04 || c == 0x05 || c == 0x08 || c == 0x09 || c == 0x0A || c == 0x0B || c == 0x0C || c == 0x0E || c == 0x0F) break;
-                    }
-                    if (n && n % 12u == 0u) {
-                        l.skel_out.assign(n, 0u);
-                        if (fps60_bone_skeleton(l.bone_words, in, l.skel_out.data(), n)) { l.skel_left = n; l.skel_pos = 0; }
-                    }
-                }
             }
             else if (cmd == 0x3A || cmd == 0x3C) l.mat_left[cmd == 0x3C] = 0;   // world / view matrix index: a new upload
             else if (cmd == 0x3B || cmd == 0x3D) {                // world / view matrix word: the 12 judged together
@@ -390,23 +327,7 @@ void ge_run(Runtime &rt, int id) {
                 if (kind == 0 && l.mat_pos[0] >= 10u) l.world_at[l.mat_pos[0] - 10u] = std::bit_cast<float>(data << 8);
                 if (kind == 1 && l.mat_pos[1] >= 1u && l.mat_pos[1] <= 12u) l.view_now[l.mat_pos[1] - 1u] = std::bit_cast<float>(data << 8);
             }
-            if (cmd == 0x2B && !l.skel_left && !l.bone_left) {
-                std::uint32_t fragments[60];
-                static const bool fragment_fix = [] {
-                    const char *e = std::getenv("ALJIBAXC_FPS60_SCYTHE_FRAGMENTS");
-                    return e && std::strcmp(e, "1") == 0;
-                }();
-                if (fragment_fix && fps60_extra_frames_active() && scythe_mesh_follows(m, l, here) &&
-                    fps60_scythe_bones(rt, here, l.stall, l.extra || l.extra_draw, fragments)) {
-                    l.skel_out.assign(fragments, fragments + 60);
-                    l.skel_left = 60;
-                    l.skel_pos = 0;
-                }
-            }
-            if (cmd == 0x2B && l.skel_left > 0) {              // a word of a skeleton judged as a whole
-                data = l.skel_out[l.skel_pos++]; --l.skel_left; ++l.bone_words; ++l.bone_number;
-            }
-            else if (cmd == 0xA0) l.tex_addr = data;
+            if (cmd == 0xA0) l.tex_addr = data;
             else if (cmd == 0xA8) l.tex_width = data;
             else if ((cmd == 0x4A || cmd == 0x4B) && fps60_extra_frames_active()) {   // TEXOFFSET U, V
                 const std::uint64_t key = scroll_texture(m, l) << 1 | (cmd & 1u);
