@@ -5598,6 +5598,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         }
         // The knight's chain joints keep the half pose: chain_step makes them from it (KNIGHT_CHAIN).
         const std::vector<std::uint32_t> chain_nodes = chain_joint_nodes(rt);
+        std::unordered_set<std::uint32_t> moved_models;        // a node of theirs written below (SKIN_REDO)
         for (const NodeSnap &n : *snaps) {
             if (!n.code || std::find(chain_nodes.begin(), chain_nodes.end(), n.node) != chain_nodes.end()) continue;
             ++code;
@@ -5644,6 +5645,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                             } else ++g_nodes_both_ticks;
                             std::memcpy(out.data(), b.data(), sizeof b);
                             rt.memory().copy_in(n.node + kNodeLo, std::span<const std::uint8_t>(out.data(), out.size()));
+                            if (out != n.bytes) moved_models.insert(n.model);
                             rt.memory().store32(n.node + 0x18, n.flags18);
                             rt.memory().store32(n.node + 0x140, n.flags140);
                             continue;
@@ -5729,9 +5731,23 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 ++extrapolated;
             }
             rt.memory().copy_in(n.node + kNodeLo, std::span<const std::uint8_t>(out.data(), out.size()));
+            if (out != n.bytes) moved_models.insert(n.model);
             rt.memory().store32(n.node + 0x18, n.flags18);
             rt.memory().store32(n.node + 0x140, n.flags140);
         }
+        // A new skin for bones moved here (DXC decomp FPS18, change 9). The draw (01C5B8) makes a
+        // skinned node's (+0x18 bit 0x400) skin matrices from its bones only while bit 0x20000000
+        // is set, and clears it; the flags put back above are tick 2's, cleared by the real draw.
+        // So the bones of a model posed by code moved and its skin did not (the bridge serpent,
+        // Dracula's second form): the bone pass then patched the bone words in the list. The bit
+        // is set on every skinned node of a model with a node written here, so the game makes the
+        // skin from the same bones its attached objects use. Not where kNodeFlags keeps the real
+        // frame's bit (Shaft). ALJIBAXC_FPS60_SKIN_REDO=0: off.
+        static const bool skin_redo = fix_on("ALJIBAXC_FPS60_SKIN_REDO");
+        if (skin_redo && !moved_models.empty() && !scenes::on(scenes::kNodeFlags, corrections_on()))
+            for (const NodeSnap &n : *snaps)
+                if (moved_models.count(n.model) && (n.flags18 & 0x400u))
+                    rt.memory().store32(n.node + 0x18, rt.memory().load32(n.node + 0x18) | 0x20000000u);
         static const bool npc_travel = [] {
             const char *e = std::getenv("ALJIBAXC_FPS60_NPC_TRAVEL");
             return e && std::strcmp(e, "1") == 0;
