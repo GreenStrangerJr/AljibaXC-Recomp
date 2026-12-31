@@ -96,12 +96,10 @@ namespace {
 //    WHIRL_BONES, HIT_BURST.
 //
 // A correction's own switch, when set, wins (=1 turns one back on with the rest off).
-// Not corrections, so kept: the RAM snapshot and its restore (FULLCOPY, UNDO_JOURNAL,
-// KEEP_REFS), the random generator put back (KEEP_RNG), withheld GE callbacks
-// (EXTRA_CALLBACKS) and the substep read as 0 during the draw, as the original draws.
-// Off-by-default alternatives (REANIM_CODE_POSED, REANIM_ROUND, TINT_ALWAYS_SKIP,
-// PLAYER_ANIM, POSE, POSE_EVEN, EXTRAPOLATE_STEPPED / =whole, EXTRAPOLATE_STEADY,
-// BONE_LAGGING, BONE_SKELETON, RNG_REPLAY) stay as they are.
+// Not corrections, so kept: the RAM snapshot and its restore (UNDO_JOURNAL, KEEP_REFS),
+// the random generator put back, withheld GE callbacks (EXTRA_CALLBACKS) and the substep
+// read as 0 during the draw, as the original draws. Off-by-default alternatives that the
+// DXC decomp's ledger found obsolete were removed in Phase D (2026-12-31).
 bool corrections_on() {
     static const bool on = [] { const char *e = std::getenv("ALJIBAXC_FPS60_CORRECTIONS"); return !e || std::string(e) != "0"; }();
     return on;
@@ -143,7 +141,7 @@ constexpr std::uint32_t kUserRam = 0x08800000u, kUserRamSize = 0x01800000u;   //
 constexpr std::uint32_t kScratch = 0x00010000u, kScratchSize = 0x4000u;      // scratchpad, too
 // The effect manager (object at 0x3B2AA4): its particles (8-particle emitters of
 // 0x90-byte records, groups 0x4D0 apart) move by exactly 1.0 per frame (found with
-// ALJIBAXC_FPS60_TRACE_DIRTY in a stage). For the extra frame, every float there that
+// a trace of small steps in a stage). For the extra frame, every float there that
 // advanced by exactly 1.0 since the previous real frame reads half way to its next
 // value (+0.5); restored with RAM.
 constexpr BootAddr kAnimLo = kBase + 0x3B2AA4, kAnimHi = kBase + 0x3ED5AC;
@@ -217,16 +215,7 @@ bool g_cam_valid = false;
 std::vector<std::uint8_t> g_ram_saved, g_scratch_saved;
 std::uint32_t g_rng_saved = 0;              // the VFPU random generator before the extra draw
 std::uint64_t g_rng_calls_before = 0;
-// The random numbers the real frame's draw rolled are rolled again in the extra
-// draw (the same sizes and flickers for the fireballs' flames, report_003: they
-// took new random sizes every extra frame and jumped about). The real draw starts
-// from the state left after the last extra draw was undone (tick 1 rolls none:
-// ALJIBAXC_TRACE_RNG=1 shows the counts). Off unless ALJIBAXC_FPS60_RNG_REPLAY=1: in
-// Dracula's fight the extra draw rolls none (the fireballs' rolls are all in the
-// game logic, ticks 1 and 2), so it changed nothing there.
-std::uint32_t g_rng_real_start = 0;
 std::uint64_t g_rng_calls_restored = 0, g_rng_calls_h1 = 0;
-bool g_rng_real_start_valid = false;
 std::vector<float> g_anim_prev, g_anim_now;     // pool clocks at the previous / this real frame
 std::vector<float> g_anim_prev2;                // and at the one before that
 // Playable characters' animation frame counter (float at +0x14C of TaskPlayer00/01:
@@ -306,8 +295,7 @@ void chain(AllegrexContext &c, std::shared_ptr<std::vector<Call>> calls, std::si
 // model+0x54 bit 2 set for it, at the exact time rather than a whole key (the
 // real frames keep the game's rounding). It is done on the saved RAM, which is
 // restored after the extra draw: game state is untouched, and nothing depends on
-// the display rate. ALJIBAXC_FPS60_REANIM=0: off; ALJIBAXC_FPS60_REANIM_ROUND=1: keep the
-// rounding in the extra frame too.
+// the display rate. ALJIBAXC_FPS60_REANIM=0: off.
 constexpr BootAddr kActorTick2 = kBase + 0x39478;          // func_00039360 after its (skipped) animation
 constexpr BootAddr kAnimEval = kBase + 0x21464, kLibBones = kBase + 0x214FC, kLibWorld = kBase + 0x2161C;
 constexpr BootAddr kActFn39240 = kBase + 0x39240, kActFn38BD0 = kBase + 0x38BD0, kActFn3918C = kBase + 0x3918C;
@@ -634,18 +622,7 @@ unsigned g_ahead_jumps = 0;                        // diagnostics: of them, left
 // (A(n) - A(n-1)) / 2 over their transform parts and matrices (+0x80..+0x13F, all
 // floats). A node that jumped (a component moved by more than 100) keeps A(n).
 // ALJIBAXC_FPS60_EXTRAPOLATE=0: they keep A(n), as before.
-// ALJIBAXC_FPS60_EXTRAPOLATE_STEADY=1 (off by default since 2026-12-08): a component
-// also keeps A(n) when it did not move the same way between the two real frames
-// before (A(n-2) to A(n-1)) (added for a whip snapping straight, or one held out
-// and quivering, that overshot and wobbled). Number by number, it held some of a
-// node's matrix and moved the rest: in the cart cutscene (report_000) Richter's
-// head and arms, posed by the game's code, went 1 to 7 px off his body in the
-// extra frames, every other frame the other way (he shook on the cart). Measured
-// with the 60 fps comparison over the stage 0 intro, the cart fight and stage 1
-// (part by part against each model's own body): without it Richter 1.53 -> 0.98
-// px, Death's scythe 2.24 -> 1.93 (worst frame 89.6 -> 38.1), his body, the cape
-// and the horses better too; one small model 0.11 -> 0.16 (one frame); stage 1
-// gameplay the same. The shape rule below still uses the two frames before.
+// The shape rule below uses the two real frames before.
 struct NodePrev { std::uint32_t model; std::array<std::uint8_t, 0xC0> bytes; std::array<std::uint8_t, 0xC0> older; bool has_older = false; };
 std::unordered_map<std::uint32_t, NodePrev> g_node_prev;
 // The actors' nodes as the real frame drew them (after tick 1; snapshot_real_nodes),
@@ -661,7 +638,6 @@ unsigned g_extrapolated = 0;
 // its spiral around the bridge, rising to charge a fireball, and dying): it is
 // left as the draw makes it, while it is drawn (an entry unused for 2 s is
 // dropped: another model may be at that address by then).
-// ALJIBAXC_FPS60_REANIM_CODE_POSED=1: re-posed all the same.
 struct CodePosed { unsigned runs = 0; unsigned since = 0; };
 std::unordered_map<std::uint32_t, CodePosed> g_code_posed;
 void note_code_posed(std::uint32_t model, bool all_code) {
@@ -670,8 +646,6 @@ void note_code_posed(std::uint32_t model, bool all_code) {
     c.since = kernel().vcount();
 }
 bool code_posed(std::uint32_t model) {
-    static const bool off = [] { const char *e = std::getenv("ALJIBAXC_FPS60_REANIM_CODE_POSED"); return e && std::string(e) == "1"; }();
-    if (off) return false;
     auto it = g_code_posed.find(model);
     if (it == g_code_posed.end() || it->second.runs < 3) return false;
     const unsigned v = kernel().vcount();
@@ -721,17 +695,15 @@ bool add_reanimation(psprecomp::Runtime &rt, std::vector<Call> &calls, std::uint
     // the body vanished from every extra frame while it faded. The same flags
     // are set for good on some actors from the start (Dracula's teal second
     // form, report_013: it stayed at 30 fps): only an actor that gained them
-    // after it was seen without them is left out. ALJIBAXC_FPS60_TINT_ALWAYS_SKIP=1:
-    // every actor with them is left out, as before.
+    // after it was seen without them is left out.
     {
-        static const bool always_skip = [] { const char *e = std::getenv("ALJIBAXC_FPS60_TINT_ALWAYS_SKIP"); return e && std::string(e) == "1"; }();
         struct TintSeen { std::uint32_t model; bool plain; };
         static std::unordered_map<std::uint32_t, TintSeen> seen;
         if (seen.size() > 4096) seen.clear();
         auto it = seen.find(actor);
         if (it == seen.end() || it->second.model != model) it = seen.insert_or_assign(actor, TintSeen{model, false}).first;
         if ((flags & 0x00C00000u) == 0u) it->second.plain = true;
-        else if (always_skip || it->second.plain) REANIM_SKIP("dying (tint flags)");
+        else if (it->second.plain) REANIM_SKIP("dying (tint flags)");
     }
     if ((flags & 0x40u) == 0u && m.load32(model + 0x28) == 0u) REANIM_SKIP("no motion list");   // func_00039240 reads it
     if (code_posed(model)) { g_code_posed_seen = kernel().vcount(); REANIM_SKIP("posed by other code"); }
@@ -798,36 +770,6 @@ std::string motion_state(psprecomp::Runtime &rt, std::uint32_t actor) {
 }
 std::vector<std::string> g_probe_tick2;          // state when an actor passed the hook in tick 2
 
-// Diagnostics (ALJIBAXC_FPS60_TRACE_DIRTY): values that change by small steps from one
-// real frame to the next (animation timers and the like), every ~2 s.
-void trace_frame_steps(psprecomp::Runtime &rt) {
-    static std::vector<std::uint8_t> prev;
-    static unsigned frame = 0;
-    ++frame;
-    const unsigned phase = frame % 120;
-    if (phase != 0 && phase != 1) return;
-    std::vector<std::uint8_t> now(kUserRamSize);
-    rt.memory().copy_out(kUserRam, std::span<std::uint8_t>(now.data(), now.size()));
-    if (phase == 0) { prev.swap(now); return; }
-    if (prev.size() != now.size()) return;                     // no earlier snapshot yet
-    unsigned lines = 0, total = 0;
-    for (std::uint32_t o = 0; o + 4 <= kUserRamSize; o += 4) {
-        std::uint32_t a, b; std::memcpy(&a, prev.data() + o, 4); std::memcpy(&b, now.data() + o, 4);
-        if (a == b) continue;
-        const std::uint32_t guest = kUserRam + o;
-        if ((guest >= 0x08AF3640u && guest < 0x08B73840u) || guest >= 0x09F00000u) continue;
-        const std::int32_t di = std::int32_t(b - a);
-        float fa, fb; std::memcpy(&fa, &a, 4); std::memcpy(&fb, &b, 4);
-        const bool small_int = di >= -8 && di <= 8;
-        const bool small_float = std::isfinite(fa) && std::isfinite(fb) && std::fabs(fa) > 1e-4f && std::fabs(fa) < 1e5f &&
-                                 std::fabs(fb - fa) > 0 && std::fabs(fb - fa) < 32.0f;
-        if (!small_int && !small_float) continue;
-        ++total;
-        if (lines++ < 800)
-            std::fprintf(stderr, "[step] %08X: %08X -> %08X  int %+d  float %g -> %g\n", guest, a, b, di, double(fa), double(fb));
-    }
-    std::fprintf(stderr, "[step] real frame to real frame: %u small changes\n", total);
-}
 
 // Diagnostics (ALJIBAXC_TRACE_PLAYER=1): changes in Richter's object (TaskPlayer00,
 // 0x690 bytes) over 8 consecutive real frames, every ~2 s.
@@ -922,67 +864,6 @@ void half_turn_on(const float *a, const float *b, float *out) {
 }
 struct NodeSnap { std::uint32_t node; std::array<std::uint8_t, kNodeHi - kNodeLo> bytes; std::uint32_t flags18, flags140; bool code = false; std::uint32_t model = 0, parent = 0; bool diff0 = false, diff_back = false, diff_fwd = true; float fwd_err = 0; };
 
-// These two Stage 1 NPCs carry travel in their model-space bones. Shift the
-// entire already-posed model uniformly, leaving limb motion and rotation alone.
-void smooth_cinematic_npc_travel(psprecomp::Runtime &rt, const std::vector<NodeSnap> &nodes) {
-    using Position = std::array<float, 3>;
-    struct Travel { std::uint32_t model{}; unsigned v{}, samples{}; Position last{}, older{}; };
-    static std::map<std::uint32_t, Travel> history;
-    auto &m = rt.memory();
-    const unsigned v = kernel().vcount();
-    std::erase_if(history, [v](const auto &entry) { return v - entry.second.v > 2u; });
-    if (g_hold_cut || g_after_cut_frame || m.load32(kBase + 0x2EE484u) != 1u) {
-        history.clear();
-        return;
-    }
-    constexpr std::uint32_t translation = 0x120;
-    for (const auto actor : g_known_actors) {
-        if (!m.contains(actor - 0x30u, 0x74u)) continue;
-        const auto vt = m.load32(actor - 0x30u);
-        if (!vt || !m.contains(vt, 0x18u) || m.load32(vt + 0x14u) != 0x089C4218u) continue;
-        const auto model = m.load32(actor + 0x40u);
-        if (!model || !m.contains(model, 0x30u)) continue;
-        const unsigned rig = m.load32(model + 0x2Cu);
-        if (rig != 31u && rig != 20u) continue; // Annette and skeleton
-        Position real{}, extra{};
-        unsigned count = 0;
-        for (const auto &n : nodes) {
-            if (n.model != model) continue;
-            Position p{};
-            std::memcpy(p.data(), n.bytes.data() + translation - kNodeLo, sizeof(p));
-            for (unsigned i = 0; i < 3; ++i) {
-                real[i] += p[i];
-                extra[i] += load_f(rt, n.node + translation + 4u * i);
-            }
-            ++count;
-        }
-        if (count != rig) continue;
-        for (unsigned i = 0; i < 3; ++i) {
-            real[i] /= float(count);
-            extra[i] /= float(count);
-        }
-        const auto finite = [](float x) { return std::isfinite(x); };
-        if (!std::all_of(real.begin(), real.end(), finite) || !std::all_of(extra.begin(), extra.end(), finite)) continue;
-        auto &h = history[actor];
-        if (h.model != model || v - h.v != 2u) h = {model};
-        if (h.samples >= 2) {
-            Position d{};
-            for (unsigned i = 0; i < 3; ++i)
-                d[i] = real[i] + 0.875f * (real[i] - h.last[i]) - 0.375f * (h.last[i] - h.older[i]) - extra[i];
-            for (const auto &n : nodes) {
-                if (n.model != model) continue;
-                for (unsigned i = 0; i < 3; ++i) {
-                    const auto at = n.node + translation + 4u * i;
-                    m.store32(at, std::bit_cast<std::uint32_t>(load_f(rt, at) + d[i]));
-                }
-            }
-        }
-        h.older = h.last;
-        h.last = real;
-        h.v = v;
-        h.samples = std::min(h.samples + 1u, 2u);
-    }
-}
 
 void snapshot_nodes(psprecomp::Runtime &rt, std::uint32_t model, std::vector<NodeSnap> &out) {
     auto &m = rt.memory();
@@ -3954,8 +3835,7 @@ bool tick_anim_redraw(psprecomp::Runtime &rt, AllegrexContext &c) {
     auto &m = rt.memory();
     const std::vector<TickAnimJob> jobs = std::move(g_tick_anim_jobs);
     g_tick_anim_jobs.clear();
-    static const bool allow_cow = std::getenv("ALJIBAXC_FPS60_FULLCOPY") == nullptr;
-    g_full_copy = !(allow_cow && g_cow.begin(rt, kUserRam, kUserRamSize));
+    g_full_copy = !g_cow.begin(rt, kUserRam, kUserRamSize);
     if (g_full_copy) {
         g_ram_saved.resize(kUserRamSize);
         m.copy_out(kUserRam, std::span<std::uint8_t>(g_ram_saved.data(), g_ram_saved.size()));
@@ -4167,8 +4047,6 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
     timeline(g_phase_b ? "H1 (extra frame)" : "H1: tick 1 done, its list is drawn", kernel().vcount());
     static const bool trace_player_on = std::getenv("ALJIBAXC_TRACE_PLAYER") != nullptr;
     if (!g_phase_b && trace_player_on) trace_player(rt);
-    static const bool trace_steps = std::getenv("ALJIBAXC_FPS60_TRACE_DIRTY") != nullptr;
-    if (!g_phase_b && trace_steps) trace_frame_steps(rt);
     if (!g_phase_b) g_rng_calls_h1 = vfpu_rng_calls();
     if (!g_phase_b) { blink_after_real_draw(rt); ++g_real_frame; }
     if (!g_phase_b) trace_tick2_h1(rt);
@@ -4350,15 +4228,12 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
     if (kernel().end_exclusive()) {
         restored = true;
         OverheadTimer restore_timer;
-        static const bool trace_dirty = std::getenv("ALJIBAXC_FPS60_TRACE_DIRTY") != nullptr;
         static unsigned frames = 0;
-        if (trace_dirty && !g_full_copy && ++frames % 120 == 0) g_cow.log_changes(600);   // every ~2 s
         if (g_full_copy) rt.memory().copy_in(kUserRam, std::span<const std::uint8_t>(g_ram_saved.data(), g_ram_saved.size()));
         else g_cow.restore();
         rt.memory().copy_in(kScratch, std::span<const std::uint8_t>(g_scratch_saved.data(), kScratchSize));
         // The VFPU random generator is host state: the draw's rolls are undone too, or
-        // the game logic rolls different numbers than at 30 fps (ALJIBAXC_FPS60_KEEP_RNG=1: off).
-        static const bool keep_rng = std::getenv("ALJIBAXC_FPS60_KEEP_RNG") != nullptr;
+        // the game logic rolls different numbers than at 30 fps.
         const std::uint64_t rolls = vfpu_rng_calls() - g_rng_calls_before;
         static const bool trace_rng = std::getenv("ALJIBAXC_TRACE_RNG") != nullptr;
         static unsigned rng_frames = 0;
@@ -4367,16 +4242,13 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
                          static_cast<unsigned long long>(g_rng_calls_h1 - g_rng_calls_restored),
                          static_cast<unsigned long long>(g_rng_calls_before - g_rng_calls_h1),
                          static_cast<unsigned long long>(rolls));
-        if (!keep_rng) vfpu_rng_set(g_rng_saved);
-        g_rng_real_start = vfpu_rng_state();
+        vfpu_rng_set(g_rng_saved);
         g_rng_calls_restored = vfpu_rng_calls();
-        g_rng_real_start_valid = !keep_rng;
         static unsigned told = 0;
-        if (rolls && told < 3) { ++told; std::fprintf(stderr, "[fps60] the extra draw rolled %llu random numbers; %s\n",
-                                         static_cast<unsigned long long>(rolls), keep_rng ? "kept (ALJIBAXC_FPS60_KEEP_RNG)" : "undone"); }
+        if (rolls && told < 3) { ++told; std::fprintf(stderr, "[fps60] the extra draw rolled %llu random numbers; undone\n",
+                                         static_cast<unsigned long long>(rolls)); }
     } else {
         if (!g_full_copy) g_cow.abandon();
-        g_rng_real_start_valid = false;
         static const bool undo_on = [] { const char *e = std::getenv("ALJIBAXC_FPS60_UNDO_JOURNAL"); return !e || std::string(e) != "0"; }();
         const std::size_t undone = undo_on ? undo_journal(rt.memory()) : 0;
         ++g_lock_broken_frames;                                    // another thread ran: keep its work
@@ -4574,8 +4446,7 @@ void hook_h2(psprecomp::Runtime &rt, AllegrexContext &c) {
     trace_words(rt, "H2");
     if (!g_frame_at_60) { c.pc = kTrampH2; return; }
     OverheadTimer save_timer;
-    static const bool allow_cow = std::getenv("ALJIBAXC_FPS60_FULLCOPY") == nullptr;
-    g_full_copy = !(allow_cow && g_cow.begin(rt, kUserRam, kUserRamSize));
+    g_full_copy = !g_cow.begin(rt, kUserRam, kUserRamSize);
     if (g_full_copy) {
         g_ram_saved.resize(kUserRamSize);
         rt.memory().copy_out(kUserRam, std::span<std::uint8_t>(g_ram_saved.data(), g_ram_saved.size()));
@@ -4584,9 +4455,6 @@ void hook_h2(psprecomp::Runtime &rt, AllegrexContext &c) {
     rt.memory().copy_out(kScratch, std::span<std::uint8_t>(g_scratch_saved.data(), kScratchSize));
     g_rng_saved = vfpu_rng_state();
     g_rng_calls_before = vfpu_rng_calls();
-    static const bool rng_replay = [] { const char *e = std::getenv("ALJIBAXC_FPS60_RNG_REPLAY"); return e && std::string(e) == "1"; }();
-    // Only when tick 2 rolled nothing (the real draw's start state is then known).
-    if (rng_replay && g_rng_real_start_valid && g_rng_calls_before == g_rng_calls_h1) vfpu_rng_set(g_rng_real_start);
     // No other thread may run until the restore: its writes (the music thread's
     // stream reads, interrupts) would be undone with the draw's.
     kernel().begin_exclusive();
@@ -4810,15 +4678,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     // Active pool clocks (advanced by exactly 1.0 since the previous real frame) read
     // half way to their next value. ALJIBAXC_FPS60_ANIM=0 turns this off (diagnostics).
     static const bool interp_anim = fix_on("ALJIBAXC_FPS60_ANIM");
-    // ALJIBAXC_FPS60_ANIM_STEP=x: how far the clocks read ahead in the extra frame (default 0.5).
-    static const float anim_step = [] { const char *e = std::getenv("ALJIBAXC_FPS60_ANIM_STEP"); return e ? float(std::atof(e)) : 0.5f; }();
-    // Characters: a half-step animation counter does NOT give in-between poses (the game
-    // does not blend keyframes on it; tested: more twitching), so this stays off unless
-    // ALJIBAXC_FPS60_PLAYER_ANIM=1 (experiments only).
-    static const bool interp_player = std::getenv("ALJIBAXC_FPS60_PLAYER_ANIM") != nullptr;
-    if (interp_anim && interp_player)
-        for (int k = 0; k < 2; k++)
-            if (g_pl_obj[k] && g_pl_now[k] - g_pl_prev[k] == 1.0f) jstore_f(rt, g_pl_obj[k] + kPlayerAnim, g_pl_now[k] + 0.5f);
+    constexpr float anim_step = 0.5f;                              // how far the clocks read ahead in the extra frame
     // Pose blending: the extra list is built with the characters' NEXT animation frame
     // (a real pose); the renderer averages its bone matrices with this frame's, giving
     // the pose half way between. Only while an animation runs (+1.0 per frame).
@@ -4828,7 +4688,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     if (trace_pose && g_pl_obj[0] && ++pose_frames % 15 == 0)
         std::fprintf(stderr, "[pose] Richter counter %g (previous real frame %g): next pose %s\n", double(g_pl_now[0]),
                      double(g_pl_prev[0]), g_pl_now[0] - g_pl_prev[0] == 1.0f ? "applied" : "not applied");
-    if (pose_blend && !interp_player)
+    if (pose_blend)
         for (int k = 0; k < 2; k++)
             if (g_pl_obj[k] && g_pl_now[k] - g_pl_prev[k] == 1.0f) jstore_f(rt, g_pl_obj[k] + kPlayerAnim, g_pl_now[k] + 1.0f);
     // Effect particles (0x90-byte records, clock at +0x70: Dracula's fireballs'
@@ -5454,7 +5314,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     g_phase_b = true;
     // Actors' in-between poses (see add_reanimation), then the draw block.
     static const bool reanim = fix_on("ALJIBAXC_FPS60_REANIM");
-    static const bool exact_time = [] { const char *e = std::getenv("ALJIBAXC_FPS60_REANIM_ROUND"); return !e || std::string(e) != "1"; }();
+    constexpr bool exact_time = true;
     auto calls = std::make_shared<std::vector<Call>>();
     unsigned reanimated = 0;
     bool richter = false;
@@ -5741,30 +5601,6 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         // moved between the last two real frames (channels keyed in steps, or set by
         // other code the motions happen to reproduce): extrapolated as well, with
         // the nodes hanging from them.
-        // OFF by default since the stage 0 session (ALJIBAXC_FPS60_EXTRAPOLATE_STEPPED=1:
-        // on): in the cart cutscene the half step moved some of Richter's nodes and
-        // left others, which were then extrapolated on their own: his shins came
-        // apart from his thighs and he slid against the camera (the "pull"). With
-        // it off (run D) both were gone.
-        static const bool stepped_on = [] { const char *e = std::getenv("ALJIBAXC_FPS60_EXTRAPOLATE_STEPPED"); return e && std::string(e) == "1"; }();
-        if (extrapolate && stepped_on) {
-            std::array<std::uint8_t, kNodeHi - kNodeLo> now{};
-            for (NodeSnap &n : *snaps) {
-                if (n.code) continue;
-                auto prev = g_node_prev.find(n.node);
-                if (prev == g_node_prev.end() || prev->second.model != n.model) continue;
-                rt.memory().copy_out(n.node + kNodeLo, std::span<std::uint8_t>(now.data(), now.size()));
-                if (std::memcmp(now.data(), n.bytes.data(), now.size()) == 0 &&
-                    std::memcmp(prev->second.bytes.data(), n.bytes.data(), now.size()) != 0) { n.code = true; ++stepped; }
-            }
-            std::unordered_set<std::uint32_t> coded;
-            for (const NodeSnap &n : *snaps) if (n.code) coded.insert(n.node);
-            for (bool grew = true; grew;) {
-                grew = false;
-                for (NodeSnap &n : *snaps)
-                    if (!n.code && n.parent && coded.count(n.parent)) { n.code = true; coded.insert(n.node); grew = true; }
-            }
-        }
         // REANIM_AHEAD: a model whose motion jumps between this real pose and the next
         // (a cut keyed in the motion itself: the stage 0 cinematic moves models
         // thousands of units in one key) came out half way through the jump, far
@@ -5842,7 +5678,6 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 // Component by component: one that jumped (or is not a number) keeps
                 // A(n). (A whole node used to keep A(n) for one such component: run
                 // "stage0", Richter's nodes 10 and 19 lagged in every extra frame.)
-                static const bool steady = [] { const char *e = std::getenv("ALJIBAXC_FPS60_EXTRAPOLATE_STEADY"); return e && std::string(e) == "1"; }();
                 std::array<float, (kNodeHi - kNodeLo) / 4> a{}, b{}, o{};
                 std::memcpy(a.data(), prev->second.bytes.data(), sizeof a);
                 std::memcpy(b.data(), n.bytes.data(), sizeof b);
@@ -5892,10 +5727,6 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                     const float d = b[i] - a[i];
                     bool ok = std::isfinite(d) && std::fabs(d) <= 100.0f;
                     kept[i] = !ok;
-                    if (ok && steady && has_older && d != 0.0f) {
-                        const float d0 = a[i] - o[i];
-                        if (!(d * d0 > 0.0f) || std::fabs(d) > 2.0f * std::fabs(d0) + 1e-4f) ok = false;
-                    }
                     // (whole: a component that barely moved does not keep the node back;
                     // its tiny wobble flipped held Death's scythe between extrapolated and
                     // not, every other frame.)
@@ -5946,9 +5777,8 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
                 // matrices' translation jumps more than 100 units a real frame (kept, as a
                 // jump) though the pieces move about 15; with the turn put on and the
                 // translation kept, the pieces were thrown off (some behind the camera:
-                // gone for a frame). ALJIBAXC_FPS60_NODE_PARTIAL=1: component by component.
-                static const bool partial = [] { const char *e = std::getenv("ALJIBAXC_FPS60_NODE_PARTIAL"); return e && std::string(e) == "1"; }();
-                if (!partial) {
+                // gone for a frame).
+                {
                     constexpr std::size_t kLocalM = (0xB0 - kNodeLo) / 4, kModelM = (0xF0 - kNodeLo) / 4;
                     for (const std::size_t at : {kLocalM, kModelM}) {
                         if (at + 16 > moved.size()) continue;
@@ -5981,11 +5811,6 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
             for (const NodeSnap &n : *snaps)
                 if (moved_models.count(n.model) && (n.flags18 & 0x400u))
                     rt.memory().store32(n.node + 0x18, rt.memory().load32(n.node + 0x18) | 0x20000000u);
-        static const bool npc_travel = [] {
-            const char *e = std::getenv("ALJIBAXC_FPS60_NPC_TRAVEL");
-            return e && std::strcmp(e, "1") == 0;
-        }();
-        if (npc_travel) smooth_cinematic_npc_travel(rt, *snaps);
         // This real frame's nodes, for the next extra frame.
         if (g_node_prev.size() > 8192) g_node_prev.clear();
         for (const NodeSnap &n : *snaps) {
@@ -6105,12 +5930,9 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     // bit: the Stage 1 dragon (report_003) matched to 0.0005 units at ~4000 (one
     // rounding) on one extra frame in four, all 49 moving nodes "differed", and the
     // dragon was extrapolated - a step backward each time.
-    // ALJIBAXC_FPS60_AHEAD_EXACT=1: byte for byte, as before 2026-12-10.
-    static const bool ahead_exact = [] { const char *e = std::getenv("ALJIBAXC_FPS60_AHEAD_EXACT"); return e && std::string(e) == "1"; }();
     auto differs_fwd = [&rt](NodeSnap &n) {
         std::array<std::uint8_t, kNodeHi - kNodeLo> now{};
         rt.memory().copy_out(n.node + kNodeLo, std::span<std::uint8_t>(now.data(), now.size()));
-        if (ahead_exact) return std::memcmp(now.data(), n.bytes.data(), now.size()) != 0;
         // WHIRL_BONES: a place near 0 that comes from numbers of thousands (the bone's distance)
         // is rounded as they are: 0.0005 off, the giant skeleton's bones counted as code-posed.
         float far = 1.0f;
@@ -6591,19 +6413,14 @@ bool fps60_scythe_bones(psprecomp::Runtime &rt, std::uint32_t pc, std::uint32_t 
     std::copy(raw.begin(), raw.end(), out);
     if (h.samples == 1) return true; // no valid motion history on the first flight pose
     const auto encode = [](float f) { return std::bit_cast<std::uint32_t>(f) >> 8; };
-    static const bool four_poses = [] {
-        const char *e = std::getenv("ALJIBAXC_FPS60_SCYTHE_FOUR_POSES");
-        return e && std::strcmp(e, "1") == 0;
-    }();
     for (unsigned b = 0; b < kScytheBones; ++b) {
         const unsigned i = b * kBoneMatrixWords;
-        float a[12]{}, c[12]{}, o[12]{}, oldest[12]{}, rotated[12]{};
+        float a[12]{}, c[12]{}, o[12]{}, rotated[12]{};
         for (unsigned r = 0; r < 3; ++r)
             for (unsigned j = 0; j < 3; ++j) {
                 a[r * 4 + j] = scythe_float(h.previous[i + r * 3 + j]);
                 c[r * 4 + j] = rotated[r * 4 + j] = scythe_float(raw[i + r * 3 + j]);
                 o[r * 4 + j] = scythe_float(h.older[i + r * 3 + j]);
-                oldest[r * 4 + j] = scythe_float(h.oldest[i + r * 3 + j]);
             }
         const double turn = turn_angle(a, c), last = turn_angle(o, a);
         // A fragment that disappears changes its pose abruptly. Keep the new
@@ -6612,7 +6429,6 @@ bool fps60_scythe_bones(psprecomp::Runtime &rt, std::uint32_t pc, std::uint32_t 
             return previous > 0.5 && current <= 2 * previous + 5 && current >= 0.5 * previous - 5;
         };
         if (!(turn > 0.5 && turn < 170.0) || (h.samples >= 3 && !steady_turn(last, turn))) continue;
-        const bool use_four = four_poses && h.samples == 4 && steady_turn(turn_angle(oldest, o), last);
         half_turn_on(a, c, rotated);
         for (unsigned r = 0; r < 3; ++r)
             for (unsigned j = 0; j < 3; ++j) out[i + r * 3 + j] = encode(rotated[r * 4 + j]);
@@ -6621,10 +6437,6 @@ bool fps60_scythe_bones(psprecomp::Runtime &rt, std::uint32_t pc, std::uint32_t 
             const float before = scythe_float(h.older[i + j]);
             float predicted = h.samples >= 3 ? now + 0.875f * (now - prev) - 0.375f * (prev - before)
                                              : now + 0.5f * (now - prev);
-            if (use_four) {
-                const float oldest_value = scythe_float(h.oldest[i + j]);
-                predicted += 0.3125f * ((now - prev) - 2.0f * (prev - before) + (before - oldest_value));
-            }
             out[i + j] = encode(predicted);
         }
     }
@@ -6960,25 +6772,6 @@ void fps60_bone_block(std::uint32_t index, const std::uint32_t *in, std::uint32_
         if (trace) ++n_done;
         return;
     }
-    // Moved by tick 2, but by much less than half the step between the real frames,
-    // in the same direction, while it moved steadily (the step before within half to
-    // twice this one): it moves unevenly over the two ticks (Death's scythe through
-    // the trees: about a sixth of the step in tick 2, the rest in tick 1; the extra
-    // frame drew it nearly where the real one had, then it leapt: a zigzag). Half a
-    // step on from the real frame instead.
-    // OFF by default since its test: it fired on Richter's legs as he landed on the
-    // cart (slowing down looks the same) and bent his body; it did not fire on the
-    // scythe. ALJIBAXC_FPS60_BONE_LAGGING=1: on.
-    static const bool lagging_on = [] { const char *e = std::getenv("ALJIBAXC_FPS60_BONE_LAGGING"); return e && std::string(e) == "1"; }();
-    if (lagging_on && timed3 && ahead < 0.25f * step && dot >= 0.0f && step0 > 0.5f * step && step0 < 2.0f * step && step > 8.0f) {
-        for (unsigned k = 0; k < n; ++k) {
-            const Word &w = words[index + k];
-            const float a = f(w.prev), b = f(w.cur);
-            out[k] = bits24(b + 0.5f * (b - a));
-        }
-        ++g_bp_lagging;
-        return;
-    }
     // A full step ahead (the next real frame's pose, early): half way there.
     if (!halve_ahead || ahead < 0.8f * step || ahead > 1.25f * step || dot < 0.8f * ahead * step) return;
     {
@@ -7070,21 +6863,9 @@ bool fps60_bone_skeleton(std::uint32_t index, const std::uint32_t *in, std::uint
 // real n+1, skip. (Until 2026-12-10 only one flip was passed: the real frame of
 // the cut was the one skipped, and the last picture of the old shot stayed up for
 // five vblanks at every shot change, the new shot's first two frames never shown:
-// report_048 b251-b253.) ALJIBAXC_FPS60_HOLD_EARLY=1: that earlier way.
+// report_048 b251-b253.)
 bool fps60_skip_present(bool flipped) {
     static unsigned held = 0;
-    static const bool early = [] { const char *e = std::getenv("ALJIBAXC_FPS60_HOLD_EARLY"); return e && std::string(e) == "1"; }();
-    if (early) {
-        switch (g_hold_state) {
-        case 0: return false;
-        case 1: if (flipped) g_hold_state = 2; return false;
-        case 2: if (flipped) { g_hold_state = 3; held = 1; return true; } return false;
-        case 4: if (flipped || ++held > 4u) { g_hold_state = 2; return false; } return true;
-        default:
-            if (flipped || ++held > 4u) { g_hold_state = 0; return false; }
-            return true;
-        }
-    }
     // The flip that would show real n: passed, or (g_skip_real) left out too: state 7,
     // the old picture stays until the next flip, the buffer extra n was not drawn into.
     const auto real_n = [] {
@@ -7106,8 +6887,6 @@ bool fps60_skip_present(bool flipped) {
 }
 // Arming a hold at H2 (see fps60_skip_present).
 void arm_hold_present() {
-    static const bool early = [] { const char *e = std::getenv("ALJIBAXC_FPS60_HOLD_EARLY"); return e && std::string(e) == "1"; }();
-    if (early) { g_hold_state = g_hold_state == 3 ? 4 : 1; return; }
     g_hold_state = g_hold_state == 3 ? 4 : g_hold_state == 7 ? 8 : g_hold_state == 0 ? 1 : g_hold_state;
 }
 bool fps60_take_extra_list(std::uint32_t start) {
@@ -7145,13 +6924,8 @@ void fps60_withheld_callback() { ++g_extra_callbacks_withheld; }
 // throwing pieces hundreds of units off (some behind the camera: gone for a frame).
 // Centred, the step is the piece's own, and a kept 3x3 part keeps the centre where
 // the half step puts it. Where no centre is found, the origin stands in (as before).
-// ALJIBAXC_FPS60_MATRIX_ORIGIN=1: translations alone, as before.
-static bool matrix_origin_only() {
-    static const bool v = [] { const char *e = std::getenv("ALJIBAXC_FPS60_MATRIX_ORIGIN"); return e && std::string(e) == "1"; }();
-    return v;
-}
 bool fps60_matrix_wants_centre() {
-    static const bool v = fix_on("ALJIBAXC_FPS60_MATRICES") && !matrix_origin_only();
+    static const bool v = fix_on("ALJIBAXC_FPS60_MATRICES");
     return v;
 }
 static std::vector<BoneWord> g_mat_words[2];        // 0 world, 1 view
@@ -7395,7 +7169,7 @@ void fps60_matrix_block(int kind, std::uint32_t index, const std::uint32_t *in, 
     if (kind == 0 && !same) hist[9].tick2_v = v;
     // Where each matrix puts the mesh's centre (its translation when there is none):
     // older, previous and this real frame's, and the extra list's own.
-    const bool centred = kind == 0 && centre != nullptr && !matrix_origin_only();
+    const bool centred = kind == 0 && centre != nullptr;
     float po[3], pa[3], pb[3], pe[3];
     {
         const auto place = [&](auto get, float p[3]) {
