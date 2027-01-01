@@ -80,8 +80,8 @@ namespace {
 //      camera (CAMERA, CAMERA_UP, FOV), effect clocks (ANIM), actors' positions and
 //      nodes posed by other code (ACTOR_POS, CODE_BONES, EXTRAPOLATE, NODE_SHAPE,
 //      WHIP_BLEND), 2D (2D, 2D_STEADY, 2D_SCROLL_END), meshes and trails (MESH,
-//      MESH_ARC, MESH_HISTORY, MESH_STACK, TRAIL), sub-weapons, projectiles and score pop-ups
-//      (STOPWATCH, ITEM_CROSS, PROJECTILES, SCORE_POP), particles (PARTICLES,
+//      MESH_ARC, MESH_HISTORY, MESH_STACK, TRAIL), sub-weapons and score pop-ups
+//      (STOPWATCH, ITEM_CROSS, SCORE_POP), particles (PARTICLES,
 //      PARTICLE_CAMERA, PARTICLE_UNOWNED, PARTICLE_VELOCITY, PARTICLE_OWNER),
 //      reused effect objects (BLINK), effect textures (UV_SCROLL), bones and
 //      matrices (BONE_EXTRAPOLATE, BONE_TUMBLE, BONE_LEARNED, BONE_KEY,
@@ -2745,107 +2745,9 @@ void trace_tick2_h2(psprecomp::Runtime &rt) {
     std::fprintf(stderr, "[tick2] vblank %u: %u words changed in tick 2\n", kernel().vcount(), n);
 }
 
-// Projectiles (Dracula's dark orbs and fireballs, found in a replay of his fight):
-// game objects with their position at +0x00 (x y z, w = 1.0), a copy at +0x10, the
-// previous position at +0x5C, and bounds of -1e6 -1e6 1e6 1e6 at +0x8C (characters
-// have none). The orbs move in the game's second tick only, so the extra frame
-// showed them where the next real frame would and the real frame barely moved:
-// a step every other frame. In the extra frame such an object is drawn half way
-// from this real frame's place to the one tick 2 gave it; one that moved in tick 1
-// only goes on half a step. Found by a scan of the object heap at each real frame.
-// ALJIBAXC_FPS60_PROJECTILES=0: off. ALJIBAXC_TRACE_PROJECTILES=1: counts.
-struct ProjectileHistory { float now[3]{}, prev[3]{}, tick2[3]{}; unsigned frames = 0; unsigned seen = 0; bool has_tick2 = false; };
-std::map<std::uint32_t, ProjectileHistory> g_projectiles;
-unsigned g_projectile_frame = 0;
 std::vector<float> g_anim_t2, g_anim_t2_prev;   // the effect region after tick 2 (this frame, the last)
 constexpr std::uint32_t kObjHeapLo = 0x09000000u, kObjHeapHi = 0x0A000000u;
 constexpr std::uint32_t kPopName0 = 0x6B736154u, kPopName1 = 0x726F6353u, kPopName2 = 0x706F5065u;   // "Task" "Scor" "ePop" (see update_score_pops)
-std::vector<std::uint32_t> g_scanned_pops;    // score pops found by update_projectiles' heap pass
-unsigned g_scanned_pops_v = ~0u;              // at this vblank
-bool is_projectile(const psprecomp::GuestMemory &m, std::uint32_t a) {
-    return m.load32(a + 0x8C) == 0xC97423F0u && m.load32(a + 0x90) == 0xC97423F0u && m.load32(a + 0x94) == 0x497423F0u &&
-           m.load32(a + 0x98) == 0x497423F0u && m.load32(a + 0x0C) == 0x3F800000u && m.load32(a + 0x1C) == 0x3F800000u;
-}
-void update_projectiles(psprecomp::Runtime &rt) {
-    static const bool on = fix_on("ALJIBAXC_FPS60_PROJECTILES");
-    if (!on) return;
-    auto &m = rt.memory();
-    ++g_projectile_frame;
-    // The whole heap is scanned every 4th real frame (new projectiles); in between
-    // only the ones already known are followed (a scan costs about 1 ms).
-    std::vector<std::uint32_t> found;
-    if (g_projectile_frame % 4u == 1u) {
-        // Through a raw pointer (16 MB in 16-byte steps): with the checked load32 this
-        // scan and the score pops' were the biggest host costs of a 60 fps frame
-        // (Test harness profile, 2026-12-04: a quarter of the time outside the renderer).
-        // One pass finds the score pops too (update_score_pops, right after, takes them).
-        if (const std::uint8_t *heap = m.raw_pointer(kObjHeapLo, kObjHeapHi - kObjHeapLo)) {
-            auto w = [heap](std::uint32_t off) { std::uint32_t v; std::memcpy(&v, heap + off, 4); return v; };
-            g_scanned_pops.clear();
-            for (std::uint32_t o = 0; o + 0x30u <= kObjHeapHi - kObjHeapLo; o += 16u) {
-                const std::uint32_t w0 = w(o);
-                if (w0 == kPopName0 && w(o + 4) == kPopName1 && w(o + 8) == kPopName2) g_scanned_pops.push_back(kObjHeapLo + o);
-                if (o + 0xA0u <= kObjHeapHi - kObjHeapLo && w(o + 0x8C) == 0xC97423F0u && w(o + 0x90) == 0xC97423F0u &&
-                    w(o + 0x94) == 0x497423F0u && w(o + 0x98) == 0x497423F0u && w(o + 0x0C) == 0x3F800000u && w(o + 0x1C) == 0x3F800000u)
-                    found.push_back(kObjHeapLo + o);
-            }
-            g_scanned_pops_v = kernel().vcount();
-        } else
-            for (std::uint32_t a = kObjHeapLo; a + 0xA0u <= kObjHeapHi; a += 16u)
-                if (m.load32(a + 0x8C) == 0xC97423F0u && is_projectile(m, a)) found.push_back(a);
-    } else {
-        for (const auto &[a, h] : g_projectiles)
-            if (h.seen + 1u == g_projectile_frame && is_projectile(m, a)) found.push_back(a);
-    }
-    for (const std::uint32_t a : found) {
-        ProjectileHistory &h = g_projectiles[a];
-        if (h.seen + 1u != g_projectile_frame) { h.frames = 0; h.has_tick2 = false; }   // new, or gone for a while
-        std::memcpy(h.prev, h.now, sizeof h.now);
-        for (int k = 0; k < 3; k++) h.now[k] = load_f(rt, a + std::uint32_t(k) * 4);
-        if (h.frames < 2) ++h.frames;
-        h.seen = g_projectile_frame;
-    }
-    if (g_projectiles.size() > 512)
-        for (auto it = g_projectiles.begin(); it != g_projectiles.end();) it = it->second.seen != g_projectile_frame ? g_projectiles.erase(it) : std::next(it);
-}
-unsigned place_projectiles(psprecomp::Runtime &rt) {
-    static const bool on = fix_on("ALJIBAXC_FPS60_PROJECTILES");
-    if (!on) return 0;
-    auto &m = rt.memory();
-    unsigned placed = 0;
-    for (const auto &[a, h] : g_projectiles) {
-        if (h.seen != g_projectile_frame || !is_projectile(m, a)) continue;
-        float cur[3], out[3];
-        bool tick2 = false, ok = true;
-        for (int k = 0; k < 3; k++) {
-            cur[k] = load_f(rt, a + std::uint32_t(k) * 4);
-            if (!std::isfinite(cur[k])) ok = false;
-            if (cur[k] != h.now[k]) tick2 = true;
-        }
-        if (!ok) continue;
-        static const bool trace_pos = std::getenv("ALJIBAXC_TRACE_PROJECTILE_POS") != nullptr;
-        if (trace_pos) std::fprintf(stderr, "[proj] %08X v%u now %.2f cur(tick2) %.2f prev %.2f y %.2f\n", a, kernel().vcount(), double(h.now[0]), double(cur[0]), double(h.prev[0]), double(h.now[1]));
-        // Tick 1 moved it too (since the last frame's tick 2): it moves every tick
-        // (the fireballs: +6.2 in each), and tick 2's place is the true one for the
-        // extra frame. Halving it drew them at uneven quarter and three-quarter steps.
-        bool tick1 = false;
-        if (h.has_tick2) for (int k = 0; k < 3; k++) if (h.now[k] != h.tick2[k]) tick1 = true;
-        std::memcpy(const_cast<ProjectileHistory &>(h).tick2, cur, sizeof cur);
-        const_cast<ProjectileHistory &>(h).has_tick2 = true;
-        if (tick2 && tick1) continue;
-        if (!tick2 && !tick1 && h.has_tick2) continue;            // standing still
-        float d2 = 0;
-        for (int k = 0; k < 3; k++) {
-            const float d = tick2 ? cur[k] - h.now[k] : (h.frames >= 2 ? h.now[k] - h.prev[k] : 0.0f);
-            d2 += d * d;
-            out[k] = tick2 ? h.now[k] + 0.5f * d : h.now[k] + 0.5f * d;
-        }
-        if (d2 == 0.0f || d2 > 120.0f * 120.0f) continue;          // still, or a jump
-        for (int k = 0; k < 3; k++) { jstore_f(rt, a + std::uint32_t(k) * 4, out[k]); jstore_f(rt, a + 0x10u + std::uint32_t(k) * 4, out[k]); }
-        ++placed;
-    }
-    return placed;
-}
 
 // The score that floats up from a money bag ("100", "400"...): a task named
 // "TaskScorePop" whose height above the pick-up place (+0x24 from the name, a
@@ -2868,8 +2770,9 @@ void update_score_pops(psprecomp::Runtime &rt) {
     ++g_score_pop_frame;
     std::vector<std::uint32_t> found;
     if (g_score_pop_frame % 4u == 1u) {
-        if (g_scanned_pops_v == kernel().vcount() && g_scanned_pops_v != ~0u) found = g_scanned_pops;   // found by update_projectiles' pass
-        else if (const std::uint8_t *heap = m.raw_pointer(kObjHeapLo, kObjHeapHi - kObjHeapLo)) {   // see update_projectiles
+        // Through a raw pointer (16 MB in 16-byte steps): with the checked load32 this scan was
+        // one of the biggest host costs of a 60 fps frame (profile, 2026-12-04).
+        if (const std::uint8_t *heap = m.raw_pointer(kObjHeapLo, kObjHeapHi - kObjHeapLo)) {
             auto w = [heap](std::uint32_t off) { std::uint32_t v; std::memcpy(&v, heap + off, 4); return v; };
             for (std::uint32_t o = 0; o + 0x30u <= kObjHeapHi - kObjHeapLo; o += 16u)
                 if (w(o) == kPopName0 && w(o + 4) == kPopName1 && w(o + 8) == kPopName2) found.push_back(kObjHeapLo + o);
@@ -3665,7 +3568,6 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
                                      mm.load32(n + 0x20), mm.load32(n + 0x28), mm.load32(n + 0x2C), mm.load32(n + 0x30), mm.load32(n + 0x34));
                 }
             }
-        update_projectiles(rt);
         update_score_pops(rt);
         debug_objects_capture(rt, kListMain + (rt.memory().load32(kListIndex) & 1u) * 0x40000u, g_known_actors);   // debug mode: the objects (debug_objects.cpp)
     }
@@ -4620,10 +4522,6 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
         const unsigned popped = place_score_pops(rt);
         static const bool trace_pops = std::getenv("ALJIBAXC_TRACE_SCORE_POP") != nullptr;
         if (trace_pops && popped) std::fprintf(stderr, "[score-pop] v%u %u placed half a rise further\n", kernel().vcount(), popped);
-        const unsigned placed = place_projectiles(rt);
-        static const bool trace_proj = std::getenv("ALJIBAXC_TRACE_PROJECTILES") != nullptr;
-        static unsigned proj_frames = 0;
-        if (trace_proj && ++proj_frames % 30 == 0) std::fprintf(stderr, "[projectiles] %zu known, %u placed half way in the extra frame\n", g_projectiles.size(), placed);
     }
     // The original always draws after tick 1, with the substep at 0: draw code that
     // checks it (only drawing on substep 0) must see the same here. Restored with RAM.
