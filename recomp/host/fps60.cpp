@@ -93,7 +93,7 @@ namespace {
 //    KEEP_NEW_MODEL, BACKDROP, GLYPHS, LAST_AGE, SHOT_HOLD, RIDE_CAM, NODE_FLAGS,
 //    OWNER_FAR, BONE_ACCEL, NOTES_CRASH, PHOENIX_EXIT, TURTLE_SHELL,
 //    PHOENIX_LIFT, DRAGON_PATH, JUMP_SPLASH, FREEZE_HOLD, PLAYER_MIRROR, SNAKE_STOP,
-//    WHIRL_BONES, HIT_BURST, TITLE_CLOCK, EFFECT_FADE.
+//    WHIRL_BONES, HIT_BURST, TITLE_CLOCK, EFFECT_FADE, EASE_END.
 //
 // A correction's own switch, when set, wins (=1 turns one back on with the rest off).
 // Not corrections, so kept: the RAM snapshot and its restore (UNDO_JOURNAL, KEEP_REFS),
@@ -2452,6 +2452,7 @@ unsigned smooth_2d(psprecomp::Runtime &rt) {
             }
             if (stopped) { g_2d_why_by_key[key] = "a health bar that has stopped"; continue; }
         }
+        double ease = 0.5;                                          // EASE_END: the part of the half step allowed
         {   // moving steadily: the step before went the same way
             auto ip2 = g_2d_prev2.find(key);
             if (g_2d_prev_v - g_2d_prev2_v != 2u || ip2 == g_2d_prev2.end() || ip2->second.v.size() != r.size()) { g_2d_why_by_key[key] = "no step before"; continue; }
@@ -2478,6 +2479,25 @@ unsigned smooth_2d(psprecomp::Runtime &rt) {
                 }
                 if (uneven) { g_2d_why_by_key[key] = "vertices not stepping as before"; continue; }
             }
+            // Easing to a stop (EASE_END, scene layer; report_086 b245): the pause's score box flips
+            // through heights 0,5,9,11,12 (05AD28's table) and stops; its last steps were 2 px then
+            // 1 px, and half the last step on drew it 1 px past its full size for one picture. When
+            // every vertex's step shrank, the next is taken to shrink by the same ratio: part =
+            // 0.5 * (last step / step before), the smallest over the vertices and axes.
+            if (scenes::on(scenes::kEaseEnd, corrections_on())) {
+                double ratio = 1.0; bool shrinking = true, any = false;
+                for (std::size_t i = 0; i < r.size() && shrinking; i++) {
+                    const double d1[2] = {double(r[i].x) - p[i].x, double(r[i].y) - p[i].y}, d0[2] = {double(p[i].x) - q[i].x, double(p[i].y) - q[i].y};
+                    for (int k = 0; k < 2; k++) {
+                        if (d0[k] == 0.0 && d1[k] == 0.0) continue;
+                        if (d0[k] == 0.0 || d1[k] * d0[k] < 0.0 || std::fabs(d1[k]) > std::fabs(d0[k])) { shrinking = false; break; }
+                        const double q1 = std::fabs(d1[k]) / std::fabs(d0[k]);
+                        if (q1 < 1.0) any = true;
+                        ratio = std::min(ratio, q1);
+                    }
+                }
+                if (shrinking && any) { ease = 0.5 * ratio; scenes::acted(scenes::kEaseEnd, kernel().vcount()); }
+            }
         }
         {   // A scroll that has arrived (report_037: a dialogue line leaving upwards had
             // faded out just as the text reached its place, and half a step on took it
@@ -2494,7 +2514,7 @@ unsigned smooth_2d(psprecomp::Runtime &rt) {
         }
         if (x[0].pf != 2 && x[0].pf != 3) { g_2d_why_by_key[key] = "8-bit positions"; continue; }
         // How much of the half step it may take: no further than the place it has rested at.
-        double part = 0.5;
+        double part = ease;
         {
             static const bool rest_on = fix_on("ALJIBAXC_FPS60_2D_REST");
             const auto ir2 = g_2d_rest.find(key);
@@ -2506,7 +2526,7 @@ unsigned smooth_2d(psprecomp::Runtime &rt) {
                     const double t = (home[k] - at[k]) / d[k];
                     if (t >= 0.0 && t < part) part = t;
                 }
-                if (part < 0.5) g_2d_why_by_key[key] = "smoothed up to its resting place";
+                if (part < ease) g_2d_why_by_key[key] = "smoothed up to its resting place";
             }
         }
         for (std::size_t i = 0; i < r.size(); i++) {

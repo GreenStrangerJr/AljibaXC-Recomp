@@ -17,8 +17,8 @@
 
 namespace aljibaxc::fps60_scenes {
 
-enum Fix { kMatrixTurn, kTrailParked, kBallCore, kShaftOrbs, kKeepNewModel, kBackdrop, kGlyphs, kLastAge, kShotHold, kRideCam, kNodeFlags, kOwnerFar, kBoneAccel, kNotesCrash, kPhoenixExit, kTurtleShell, kPhoenixLift, kDragonPath, kJumpSplash, kFreezeHold, kPlayerMirror, kSnakeStop, kWhirlBones, kHitBurst, kHealthBars, kPhoenixFireballs, kPhoenixRelease, kTitleClock, kEffectFade, kFixes };
-inline constexpr const char *kNames[kFixes] = {"MATRIX_TURN", "TRAIL_PARKED", "BALL_CORE", "SHAFT_ORBS", "KEEP_NEW_MODEL", "BACKDROP", "GLYPHS", "LAST_AGE", "SHOT_HOLD", "RIDE_CAM", "NODE_FLAGS", "OWNER_FAR", "BONE_ACCEL", "NOTES_CRASH", "PHOENIX_EXIT", "TURTLE_SHELL", "PHOENIX_LIFT", "DRAGON_PATH", "JUMP_SPLASH", "FREEZE_HOLD", "PLAYER_MIRROR", "SNAKE_STOP", "WHIRL_BONES", "HIT_BURST", "HEALTH_BARS", "PHOENIX_FIREBALLS", "PHOENIX_RELEASE", "TITLE_CLOCK", "EFFECT_FADE"};
+enum Fix { kMatrixTurn, kTrailParked, kBallCore, kShaftOrbs, kKeepNewModel, kBackdrop, kGlyphs, kLastAge, kShotHold, kRideCam, kNodeFlags, kOwnerFar, kBoneAccel, kNotesCrash, kPhoenixExit, kTurtleShell, kPhoenixLift, kDragonPath, kJumpSplash, kFreezeHold, kPlayerMirror, kSnakeStop, kWhirlBones, kHitBurst, kHealthBars, kPhoenixFireballs, kPhoenixRelease, kTitleClock, kEffectFade, kEaseEnd, kFixes };
+inline constexpr const char *kNames[kFixes] = {"MATRIX_TURN", "TRAIL_PARKED", "BALL_CORE", "SHAFT_ORBS", "KEEP_NEW_MODEL", "BACKDROP", "GLYPHS", "LAST_AGE", "SHOT_HOLD", "RIDE_CAM", "NODE_FLAGS", "OWNER_FAR", "BONE_ACCEL", "NOTES_CRASH", "PHOENIX_EXIT", "TURTLE_SHELL", "PHOENIX_LIFT", "DRAGON_PATH", "JUMP_SPLASH", "FREEZE_HOLD", "PLAYER_MIRROR", "SNAKE_STOP", "WHIRL_BONES", "HIT_BURST", "HEALTH_BARS", "PHOENIX_FIREBALLS", "PHOENIX_RELEASE", "TITLE_CLOCK", "EFFECT_FADE", "EASE_END"};
 
 // One row for each place a correction runs in.
 struct Scene { Fix fix; std::uint32_t stage, area; };
@@ -125,6 +125,9 @@ inline constexpr Scene kScenes[] = {
     // Effect fades half way in the extra frame (effect_fade): the bursts of the boss gauge's shatter
     // (report_084, game stage 1 area 7).
     {kEffectFade, 1u, 7u},
+    // 2D motions easing to a stop not carried past it (smooth_2d): the pause's score box flip
+    // (report_086, game stage 1 area 7).
+    {kEaseEnd, 1u, 7u},
 };
 
 inline std::uint32_t g_stage = ~0u, g_area = ~0u;        // as of the extra frame being built
