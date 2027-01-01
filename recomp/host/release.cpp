@@ -48,14 +48,17 @@ constexpr Range kUsaBoot[] = {
     {0x08825464u, 0x088254FCu, 0x0},
     {0x088254FCu, 0x08825504u, 0x0},
     {0x0882561Cu, 0x08825660u, 0x0},
+    {0x08825898u, 0x088258D4u, 0x0},     // fps60 (tools/region 2027-01-02, exact match)
     {0x0882DAF0u, 0x0882DE90u, -0xB4},
     {0x08830450u, 0x088304C4u, -0x8E4},
     {0x088341C8u, 0x08834310u, -0x8E4},
     {0x08834DBCu, 0x08834DD8u, -0x8E4},
+    {0x0883C900u, 0x0883C99Cu, -0x8E4},     // fps60 (tools/region 2027-01-02, exact match)
     {0x0883CBD0u, 0x0883D0E0u, -0x8E4},
     {0x0883D18Cu, 0x0883D240u, -0x8E4},
     {0x0883D240u, 0x0883D360u, -0x8E4},
     {0x0883D360u, 0x0883D70Cu, -0x8E4},
+    {0x0883D714u, 0x0883D964u, -0x8E4},     // fps60 (tools/region 2027-01-02, exact match)
     {0x0883FDC4u, 0x088411B0u, -0x8E4},
     {0x088411B4u, 0x08843A9Cu, -0x8E4},
     {0x08843B50u, 0x08843DF8u, -0x8E4},
@@ -69,11 +72,35 @@ constexpr Range kUsaBoot[] = {
     {0x088497C0u, 0x0884D2C8u, -0x984},
     {0x0884F71Cu, 0x0884F74Cu, -0x984},
     {0x08850B18u, 0x08850E5Cu, -0x984},
+    {0x0886B0ECu, 0x0886BC20u, -0x984},     // fps60 (tools/region 2027-01-02, exact match)
     {0x088820F4u, 0x08882194u, -0x984},
+    {0x08896964u, 0x08897204u, -0xA2C},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x088972CCu, 0x08897C30u, -0xA2C},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x088AFCFCu, 0x088B03C8u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x088B98ECu, 0x088BAA50u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x088BDF20u, 0x088BEB90u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
     {0x088C0930u, 0x088C0B4Cu, -0xD80},
+    {0x088C4164u, 0x088C4524u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x088D521Cu, 0x088D5544u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x088D5788u, 0x088D5CE4u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x0890AC1Cu, 0x0890BC38u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x08979380u, 0x089799BCu, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x08992EB0u, 0x08993364u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x089A0264u, 0x089A0B3Cu, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x089C67FCu, 0x089C6FECu, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x089CB908u, 0x089CC390u, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x089D1260u, 0x089D12ACu, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x089D5604u, 0x089D5E74u, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x089D9B7Cu, 0x089DA0A4u, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x089ECAD4u, 0x089EE0F4u, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x08A006B0u, 0x08A00AFCu, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x08A07A10u, 0x08A07DF4u, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x08A16960u, 0x08A17CE8u, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
     {0x08A32640u, 0x08A32CE0u, -0xE54},      // .sceStub.text (the import stubs)
+    {0x08A34D10u, 0x08A39B50u, -0xF00},     // fps60 (tools/region 2027-01-02, exact match)
     {0x08A39BD8u, 0x08A80834u, -0xF00},      // .data
     {0x08A80EC0u, 0x08ACADBCu, -0xF00},
+    {0x08ACB2C0u, 0x08ACD060u, -0xF00},     // fps60 (tools/region 2027-01-02, exact match)
     {0x08ACD064u, 0x08BB56CCu, -0xF00},      // .data, .bss
     {0x08BB6A80u, 0x08C8C7ACu, -0xF00},      // .bss
 };

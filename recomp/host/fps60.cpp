@@ -3090,7 +3090,7 @@ std::vector<BendJob> g_bend_jobs;     // this extra frame's, found when its pose
 std::unordered_map<std::uint32_t, std::vector<std::uint8_t>> g_bend_saved;   // enemy -> its kept values at H1
 std::unordered_map<std::uint32_t, std::uint32_t> g_angle31_now, g_angle31_before;   // kind 31: work +0x50 at the end of a frame
 const BendSpec *bend_spec(std::uint32_t callback) {
-    for (const BendSpec &b : kBendCallbacks) if (callback == std::uint32_t(kBase + b.callback)) return &b;
+    for (const BendSpec &b : kBendCallbacks) if (callback == std::uint32_t(BootAddr(kBase + b.callback))) return &b;   // translated: USA, Korea
     return nullptr;
 }
 bool bend_keeps(const BendSpec &b) { return b.keep[0].size != 0u || b.angle31; }
@@ -3113,7 +3113,7 @@ void note_bend_h1(psprecomp::Runtime &rt) {
         std::vector<std::uint8_t> bytes;
         for (const BendRange &r : b->keep) {
             if (r.size == 0u) continue;
-            const std::uint32_t at = r.absolute ? std::uint32_t(kBase + r.at) : a + 0x10u + r.at;
+            const std::uint32_t at = r.absolute ? std::uint32_t(BootAddr(kBase + r.at)) : a + 0x10u + r.at;
             const std::size_t n = bytes.size();
             bytes.resize(n + r.size);
             m.copy_out(at, std::span<std::uint8_t>(bytes.data() + n, r.size));
@@ -3167,7 +3167,7 @@ bool bend_step(psprecomp::Runtime &rt, AllegrexContext &ctx, std::function<void(
             std::size_t n = 0;
             for (const BendRange &r : b->keep) {
                 if (r.size == 0u || n + r.size > bytes.size()) continue;
-                const std::uint32_t at = r.absolute ? std::uint32_t(kBase + r.at) : j.enemy + 0x10u + r.at;
+                const std::uint32_t at = r.absolute ? std::uint32_t(BootAddr(kBase + r.at)) : j.enemy + 0x10u + r.at;
                 for (std::uint32_t k = 0; k < r.size; k += 4u) {
                     std::uint32_t w; std::memcpy(&w, bytes.data() + n + k, 4);
                     jstore32(m, at + k, w);
@@ -3662,7 +3662,7 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         static const bool trace_hit = std::getenv("ALJIBAXC_TRACE_HITBOXES") != nullptr;   // the game's hit box pools, to learn their layout
         if (trace_hit)
             if (std::FILE *const ftf = frame_trace()) {
-                const std::uint32_t pool = kBase + 0x480B10;
+                const std::uint32_t pool = BootAddr(kBase + 0x480B10u);
                 // Four list records {vtable, first, last, 0, count} at +0x2580 (pool 0 and 1 active,
                 // then their free lists); +0x25D0 the pool being filled; nodes +0x04 next; rect x0 y0 x1 y1 at +0x10.
                 auto &mm = rt.memory();
@@ -3925,10 +3925,9 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c);
 constexpr BootAddr kTaskDemoVtable = kBase + 0x2EC8BCu, kSceneZoom = kBase + 0xC0164u;
 bool predict_fov(psprecomp::Runtime &rt, AllegrexContext &ctx, std::uint32_t clock_was, const std::vector<std::uint8_t> &cam,
                  std::function<void(AllegrexContext &)> then) {
-    // European addresses only (0C0164 and the vtable have no USA translation: called
-    // there, it ran unrelated code and crashed at Stage 0): elsewhere the trend alone.
-    static const bool on = fix_on("ALJIBAXC_FPS60_FOV_EXACT") && fix_on("ALJIBAXC_FPS60_FOV") &&
-                           current_release().code == Release::Europe;
+    // 0C0164 and the vtable are translated for the USA and Korea (tools/region, 2027-01-02:
+    // exact match). Untranslated, it once ran unrelated code there and crashed at Stage 0.
+    static const bool on = fix_on("ALJIBAXC_FPS60_FOV_EXACT") && fix_on("ALJIBAXC_FPS60_FOV");
     if (!on) return false;
     auto &m = rt.memory();
     const std::uint32_t clock_next = m.load32(kCamera + 0x2C0u);
@@ -6326,8 +6325,8 @@ static std::uint32_t feather_of(const std::uint32_t *words, unsigned v) {
         listed_v = v;
         feathers.clear();
         unsigned remaining = 1024;
-        for (auto t = m.load32(kBase + 0x2EE950u); remaining && t && m.contains(t, 0xA0u); t = m.load32(t + 4u), --remaining) {
-            if (m.load32(t) != kBase + 0x2ED004u) continue;
+        for (auto t = m.load32(kRingTasks); remaining && t && m.contains(t, 0xA0u); t = m.load32(t + 4u), --remaining) {
+            if (m.load32(t) != kCrowWingVtable) continue;
             for (std::uint32_t at = t + 0x40u; at < t + 0xA0u; at += 0x10u)
                 feathers.push_back({at, {std::bit_cast<float>(m.load32(at)), std::bit_cast<float>(m.load32(at + 4u)),
                                          std::bit_cast<float>(m.load32(at + 8u))}});
