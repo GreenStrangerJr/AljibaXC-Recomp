@@ -3905,7 +3905,10 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c);
 constexpr BootAddr kTaskDemoVtable = kBase + 0x2EC8BCu, kSceneZoom = kBase + 0xC0164u;
 bool predict_fov(psprecomp::Runtime &rt, AllegrexContext &ctx, std::uint32_t clock_was, const std::vector<std::uint8_t> &cam,
                  std::function<void(AllegrexContext &)> then) {
-    static const bool on = fix_on("ALJIBAXC_FPS60_FOV_EXACT") && fix_on("ALJIBAXC_FPS60_FOV");
+    // European addresses only (0C0164 and the vtable have no USA translation: called
+    // there, it ran unrelated code and crashed at Stage 0): elsewhere the trend alone.
+    static const bool on = fix_on("ALJIBAXC_FPS60_FOV_EXACT") && fix_on("ALJIBAXC_FPS60_FOV") &&
+                           current_release().code == Release::Europe;
     if (!on) return false;
     auto &m = rt.memory();
     const std::uint32_t clock_next = m.load32(kCamera + 0x2C0u);
