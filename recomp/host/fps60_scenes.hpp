@@ -17,8 +17,8 @@
 
 namespace aljibaxc::fps60_scenes {
 
-enum Fix { kMatrixTurn, kTrailParked, kBallCore, kShaftOrbs, kKeepNewModel, kBackdrop, kGlyphs, kLastAge, kShotHold, kRideCam, kNodeFlags, kOwnerFar, kBoneAccel, kNotesCrash, kPhoenixExit, kTurtleShell, kPhoenixLift, kDragonPath, kJumpSplash, kFreezeHold, kPlayerMirror, kSnakeStop, kWhirlBones, kHitBurst, kHealthBars, kPhoenixFireballs, kPhoenixRelease, kFixes };
-inline constexpr const char *kNames[kFixes] = {"MATRIX_TURN", "TRAIL_PARKED", "BALL_CORE", "SHAFT_ORBS", "KEEP_NEW_MODEL", "BACKDROP", "GLYPHS", "LAST_AGE", "SHOT_HOLD", "RIDE_CAM", "NODE_FLAGS", "OWNER_FAR", "BONE_ACCEL", "NOTES_CRASH", "PHOENIX_EXIT", "TURTLE_SHELL", "PHOENIX_LIFT", "DRAGON_PATH", "JUMP_SPLASH", "FREEZE_HOLD", "PLAYER_MIRROR", "SNAKE_STOP", "WHIRL_BONES", "HIT_BURST", "HEALTH_BARS", "PHOENIX_FIREBALLS", "PHOENIX_RELEASE"};
+enum Fix { kMatrixTurn, kTrailParked, kBallCore, kShaftOrbs, kKeepNewModel, kBackdrop, kGlyphs, kLastAge, kShotHold, kRideCam, kNodeFlags, kOwnerFar, kBoneAccel, kNotesCrash, kPhoenixExit, kTurtleShell, kPhoenixLift, kDragonPath, kJumpSplash, kFreezeHold, kPlayerMirror, kSnakeStop, kWhirlBones, kHitBurst, kHealthBars, kPhoenixFireballs, kPhoenixRelease, kTitleClock, kEffectFade, kFixes };
+inline constexpr const char *kNames[kFixes] = {"MATRIX_TURN", "TRAIL_PARKED", "BALL_CORE", "SHAFT_ORBS", "KEEP_NEW_MODEL", "BACKDROP", "GLYPHS", "LAST_AGE", "SHOT_HOLD", "RIDE_CAM", "NODE_FLAGS", "OWNER_FAR", "BONE_ACCEL", "NOTES_CRASH", "PHOENIX_EXIT", "TURTLE_SHELL", "PHOENIX_LIFT", "DRAGON_PATH", "JUMP_SPLASH", "FREEZE_HOLD", "PLAYER_MIRROR", "SNAKE_STOP", "WHIRL_BONES", "HIT_BURST", "HEALTH_BARS", "PHOENIX_FIREBALLS", "PHOENIX_RELEASE", "TITLE_CLOCK", "EFFECT_FADE"};
 
 // One row for each place a correction runs in.
 struct Scene { Fix fix; std::uint32_t stage, area; };
@@ -119,6 +119,12 @@ inline constexpr Scene kScenes[] = {
     // The same crash (DXC decomp FPS22, change 12): Maria jumped 10 px in the picture where the
     // Phoenix lets her go (phoenix_release). Every stage, as the notes.
     {kPhoenixRelease, kAnyStage, kAnyArea},
+    // The stage title's own draw clock (title_clock; DXC decomp change 3): first seen at the start
+    // of Stage 1 (game stage 1, every area).
+    {kTitleClock, 1u, kAnyArea},
+    // Effect fades half way in the extra frame (effect_fade): the bursts of the boss gauge's shatter
+    // (report_084, game stage 1 area 7).
+    {kEffectFade, 1u, 7u},
 };
 
 inline std::uint32_t g_stage = ~0u, g_area = ~0u;        // as of the extra frame being built

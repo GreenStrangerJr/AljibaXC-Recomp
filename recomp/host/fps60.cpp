@@ -93,7 +93,7 @@ namespace {
 //    KEEP_NEW_MODEL, BACKDROP, GLYPHS, LAST_AGE, SHOT_HOLD, RIDE_CAM, NODE_FLAGS,
 //    OWNER_FAR, BONE_ACCEL, NOTES_CRASH, PHOENIX_EXIT, TURTLE_SHELL,
 //    PHOENIX_LIFT, DRAGON_PATH, JUMP_SPLASH, FREEZE_HOLD, PLAYER_MIRROR, SNAKE_STOP,
-//    WHIRL_BONES, HIT_BURST.
+//    WHIRL_BONES, HIT_BURST, TITLE_CLOCK, EFFECT_FADE.
 //
 // A correction's own switch, when set, wins (=1 turns one back on with the rest off).
 // Not corrections, so kept: the RAM snapshot and its restore (UNDO_JOURNAL, KEEP_REFS),
@@ -3341,6 +3341,95 @@ std::vector<std::uint32_t> snake_stopped(psprecomp::Runtime &rt) {
     return models;
 }
 
+// The stage title (TITLE_CLOCK; DXC decomp FPS08 "draw clocks", host-integration change 3).
+// Its draw 05EF0C (from TaskGame_draw 057E6C; block B = TaskGame +0x14C) moves it on itself:
+// - B+0x08 six floats +3.0 per draw (05FA34); B+0x20 six floats -0.1 (05FA58); B+0x38, B+0x3C;
+// - two sets of 256 strips (the name assembling, report_082): a countdown byte (B+0x4C, B+0x64C)
+//   falls by 1; at 0 the strip's float shift (B+0x14C, B+0x74C) gains 2.0 and its opacity byte
+//   (B+0x54C, B+0xB4C) loses 0x1A (05F1D4, 05F274); the opacity byte B+0xC4C loses 0x10 (05EFD8).
+// The extra draw made these steps once more and the next real draw made them again after the
+// restore: every picture shown twice, 30 fps. Before the extra draw a value whose last two real
+// steps were equal is put back half a step, so the draw lands half way; the restore undoes it.
+// Countdowns (steps of 1) stay whole: a strip still starts moving on a real frame.
+// - The name assembling (phase B+0 >= 2; report_083): 32 fragments from a table of 40 keyframes
+//   set up before (X halfwords at B+0xC4E, Y at B+0x484E, 0x180 bytes per keyframe), the keyframe
+//   chosen by the count B+0x8450, which each draw lowers by 1 (05F7FC). The extra draw would show
+//   keyframe count-1, the next real one; for it that keyframe holds the mean of the two.
+// ALJIBAXC_FPS60_TITLE_CLOCK=1/0: everywhere/off. ALJIBAXC_TRACE_TITLE_CLOCK=1: a line per picture.
+constexpr BootAddr kTaskGameVtable = kBase + 0x2EC5BCu;
+constexpr std::uint32_t kTitleBlock = 0x14Cu, kTitleSize = 0xC50u;
+struct TitleClock { std::uint32_t task = 0; unsigned frames = 0; std::vector<std::uint8_t> v[3]; std::uint32_t key[2]{}; };   // [0] now, [1] before, [2] before that
+TitleClock g_title;
+void jstore8(psprecomp::GuestMemory &m, std::uint32_t a, std::uint8_t v) {
+    const std::uint32_t w = a & ~3u, sh = (a & 3u) * 8u;
+    jstore32(m, w, (m.load32(w) & ~(0xFFu << sh)) | (std::uint32_t(v) << sh));
+}
+void note_title(psprecomp::Runtime &rt) {                         // at H1, after the real draw
+    auto &m = rt.memory();
+    std::uint32_t task = 0, t = m.load32(kRingTasks);
+    for (unsigned i = 0; i < 1024u && t && m.contains(t, 0x100u); ++i, t = m.load32(t + 4u))
+        if (m.load32(t) == kTaskGameVtable) { task = t; break; }
+    if (!task || !m.contains(task + kTitleBlock, kTitleSize)) { g_title.task = 0; g_title.frames = 0; return; }
+    if (task != g_title.task) { g_title.task = task; g_title.frames = 0; }
+    std::swap(g_title.v[2], g_title.v[1]);
+    std::swap(g_title.v[1], g_title.v[0]);
+    g_title.v[0].resize(kTitleSize);
+    for (std::uint32_t o = 0; o < kTitleSize; o += 4u) {
+        const std::uint32_t w = m.load32(task + kTitleBlock + o);
+        std::memcpy(g_title.v[0].data() + o, &w, 4u);
+    }
+    g_title.key[1] = g_title.key[0];
+    g_title.key[0] = m.contains(task + kTitleBlock + 0x8450u, 4u) ? m.load32(task + kTitleBlock + 0x8450u) : 0u;
+    if (g_title.frames < 3u) ++g_title.frames;
+}
+void title_clock(psprecomp::Runtime &rt) {                        // before the extra draw
+    if (g_title.frames < 3u || !scenes::on(scenes::kTitleClock, corrections_on())) return;
+    auto &m = rt.memory();
+    const std::uint32_t task = g_title.task, block = task + kTitleBlock;
+    if (!m.contains(block, kTitleSize) || m.load32(task) != kTaskGameVtable) return;
+    const auto f = [](const std::vector<std::uint8_t> &v, std::uint32_t o) { float x; std::memcpy(&x, v.data() + o, 4u); return x; };
+    unsigned floats = 0, bytes = 0;
+    const auto half_float = [&](std::uint32_t o) {
+        const float now = f(g_title.v[0], o), step = now - f(g_title.v[1], o), before = f(g_title.v[1], o) - f(g_title.v[2], o);
+        if (step == 0.0f || std::fabs(step - before) > std::fabs(step) * 0.01f) return;   // still, starting, stopping
+        if (m.load32(block + o) != std::bit_cast<std::uint32_t>(now)) return;            // tick 2 changed it
+        jstore_f(rt, block + o, now - step * 0.5f);
+        ++floats;
+    };
+    const auto half_byte = [&](std::uint32_t o) {
+        const int now = g_title.v[0][o], step = now - g_title.v[1][o], before = g_title.v[1][o] - g_title.v[2][o];
+        if (step != before || std::abs(step) < 2 || m.load8(block + o) != now) return;   // whole steps of 1 stay
+        jstore8(m, block + o, std::uint8_t(now - step / 2));
+        ++bytes;
+    };
+    for (std::uint32_t o = 0x08u; o < 0x40u; o += 4u) half_float(o);
+    for (std::uint32_t i = 0; i < 256u; ++i) {
+        half_float(0x14Cu + i * 4u); half_float(0x74Cu + i * 4u);
+        half_byte(0x54Cu + i); half_byte(0xB4Cu + i);
+    }
+    half_byte(0xC4Cu);
+    unsigned keys = 0;
+    const std::uint32_t key = g_title.key[0];
+    if (m.load32(block) >= 2u && key >= 1u && key <= 40u && g_title.key[1] == key + 1u && m.load32(block + 0x8450u) == key &&
+        m.contains(block + 0x484Eu, 41u * 0x180u)) {
+        for (const std::uint32_t table : {0xC4Eu, 0x484Eu})
+            for (std::uint32_t o = 0; o < 0x180u; o += 2u) {
+                const std::uint32_t at = block + table + (key - 1u) * 0x180u + o, from = block + table + key * 0x180u + o;
+                const int next = std::int16_t(m.load16(at)), now = std::int16_t(m.load16(from));
+                if (next == now) continue;
+                const std::uint32_t w = at & ~3u, sh = (at & 2u) * 8u;
+                jstore32(m, w, (m.load32(w) & ~(0xFFFFu << sh)) | (std::uint32_t(std::uint16_t((now + next) / 2)) << sh));
+                ++keys;
+            }
+    }
+    if (!floats && !bytes && !keys) return;
+    scenes::acted(scenes::kTitleClock, kernel().vcount());
+    static const bool trace = std::getenv("ALJIBAXC_TRACE_TITLE_CLOCK") != nullptr;
+    if (trace)
+        std::fprintf(stderr, "[title-clock] v%u halved %u floats, %u bytes, %u keyframe halfwords (count %u); strip shifts %.1f/%.1f, opacity C4C %u\n", kernel().vcount(), floats, bytes, keys, key,
+                     f(g_title.v[0], 0x14Cu + 128u * 4u), f(g_title.v[0], 0x74Cu + 128u * 4u), unsigned(g_title.v[0][0xC4Cu]));
+}
+
 // Maria's Turtle (TaskSubWeapon): the models of the shell, which breaks into nine pieces when
 // thrown (+0x44 = 3; actor data +0x50) and comes together from eighteen in the Item Crash
 // (+0x44 = 11; actors data +0x2C0 and +0x530, its update is 0x11814C). Each piece is a node
@@ -3492,6 +3581,7 @@ void hook_h1(psprecomp::Runtime &rt, AllegrexContext &c) {
         g_timer_h1_prev = g_timer_h1; g_timer_h1 = rt.memory().load32(kRunTimer);
         g_player_unmirrored = player_unmirrored(rt);
         note_snakes(rt);
+        note_title(rt);
         note_health_bars(rt);
         smear_copy(rt);
     }
@@ -4088,6 +4178,67 @@ void particle_step(psprecomp::Runtime &rt) {
             if (turn == 3u) for (std::uint32_t k = 0; k < 12u; k += 4u) add(0x50u + k, 0x60u + k);
         }
     }
+}
+
+// Effect fades between two real frames (EFFECT_FADE, scene layer: the boss gauge's shatter, game stage 1
+// area 7, report_084). An entry's age and colour (+7E to +81) step once per real frame and the extra
+// frame keeps them (FPS35 rule 5), so fades and the sizes that follow the age stepped at 30 fps. In
+// the extra frame a live entry's colour goes half way to its next age's: tick 2's for group 1, the last
+// step again for group 0. Not on its last age, paused, or not stepped by 1. Only the colour: the cheap
+// half of the parked CELL_BLEND (traces/cell-blend-morph-parked.patch); pictures are left alone.
+// ALJIBAXC_FPS60_EFFECT_FADE=1/0: everywhere/off. ALJIBAXC_TRACE_EFFECT_FADE=1: a count per 60 frames.
+bool effect_fade_on() { return g_frame_at_60 && scenes::on(scenes::kEffectFade, corrections_on()); }
+void effect_fade(psprecomp::Runtime &rt) {
+    if (!effect_fade_on() || !particle_step_on() || g_hold_cut || g_after_cut_frame || g_repeat_real) return;
+    const std::size_t n = (kAnimHi - kAnimLo) / 4u;
+    if (g_anim_now.size() != n || g_anim_prev.size() != n || g_anim_t2.size() != n) return;
+    auto &m = rt.memory();
+    unsigned faded = 0;
+    const std::uint32_t manager = m.load32(kEffectManager);
+    if (!m.contains(manager, 0x150u)) return;
+    const std::uint32_t table = m.load32(manager + 0x144u), current = m.load32(manager + 0x148u) & 0xFFu;
+    const auto word = [](const std::vector<float> &v, std::uint32_t at) { return std::bit_cast<std::uint32_t>(v[(at - kAnimLo) / 4u]); };
+    const auto fword = [](const std::vector<float> &v, std::uint32_t at) { return v[(at - kAnimLo) / 4u]; };
+    const auto colour = [](std::uint32_t w7c, std::uint32_t w80, std::uint8_t out[4]) {
+        out[0] = std::uint8_t(w7c >> 16); out[1] = std::uint8_t(w7c >> 24); out[2] = std::uint8_t(w80); out[3] = std::uint8_t(w80 >> 8);
+    };
+    for (std::uint32_t slot = 0; slot < kComponentCount; ++slot) {
+        const std::uint32_t c = kComponents + slot * kComponentSize, used = kComponentUsed + slot * 4u;
+        if (!m.load32(used) || m.load8(c + 0x4Au) != current || (m.load8(c + 0x4Bu) & 1u)) continue;
+        const bool late = m.load8(kComponentGroup + slot) == 1u;
+        // Group 1: the same component in the real frame and after tick 2 (particle_step's test; it
+        // has put the real frame's entries back, which are read below as the current ones).
+        if (late && (!word(g_anim_now, used) || word(g_anim_now, c + 0x44u) != word(g_anim_t2, c + 0x44u) ||
+                     word(g_anim_now, c) != word(g_anim_t2, c) || word(g_anim_now, c + 0xCu) != word(g_anim_t2, c + 0xCu))) continue;
+        const std::uint32_t d = table + (m.load32(c + 0x44u) >> 16) * 184u;
+        if (!m.contains(d, 184u)) continue;
+        const unsigned count = std::min<unsigned>(m.load8(d), 8u);
+        for (std::uint32_t e = c + 0x50u, k = 0; k < count; ++k, e += 0x90u) {
+            const float age = load_f(rt, e + 0x70u);
+            const int limit = int(std::int16_t(m.load32(e + 0x74u) & 0xFFFFu));
+            if (!(age >= 0.0f) || int(age) + 1 >= limit) continue;
+            if (word(g_anim_now, e + 0x70u) == word(g_anim_prev, e + 0x70u)) continue;   // paused
+            std::uint8_t col[4], next[4];
+            colour(m.load32(e + 0x7Cu), m.load32(e + 0x80u), col);
+            if (late) {
+                if (word(g_anim_now, e + 0x70u) != m.load32(e + 0x70u) || fword(g_anim_t2, e + 0x70u) != age + 1.0f) continue;
+                colour(word(g_anim_t2, e + 0x7Cu), word(g_anim_t2, e + 0x80u), next);
+            } else {
+                if (fword(g_anim_prev, e + 0x70u) != age - 1.0f) continue;
+                std::uint8_t prev[4];
+                colour(word(g_anim_prev, e + 0x7Cu), word(g_anim_prev, e + 0x80u), prev);
+                for (int b = 0; b < 4; ++b) next[b] = std::uint8_t(std::clamp(2 * int(col[b]) - int(prev[b]), 0, 255));
+            }
+            if (std::memcmp(col, next, 4) == 0) continue;
+            for (int b = 0; b < 4; ++b) jstore8(m, e + 0x7Eu + std::uint32_t(b), std::uint8_t((int(col[b]) + int(next[b]) + 1) / 2));
+            ++faded;
+        }
+    }
+    if (faded) scenes::acted(scenes::kEffectFade, kernel().vcount());
+    static const bool trace = std::getenv("ALJIBAXC_TRACE_EFFECT_FADE") != nullptr;
+    static unsigned frames = 0, total = 0;
+    total += faded;
+    if (trace && ++frames % 60u == 0u) { std::fprintf(stderr, "[effect-fade] v%u faded %u entries in 60 extra frames\n", kernel().vcount(), total); total = 0; }
 }
 
 // The extra frame, once RAM is saved (and the camera's next place known).
@@ -4710,6 +4861,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     place_item_notes(rt);
     place_phoenix_fireballs(rt);
     particle_step(rt);
+    effect_fade(rt);                                                // EFFECT_FADE (boss gauge shatter)
     for (const CamFollower &f : g_cam_followers) jstore_f(rt, f.at, f.value + g_cam_drawn_step[f.axis]);
     if (g_hold_cut || g_after_cut_frame) g_cut_v = kernel().vcount();
     if (cut_in_tick2) {                                       // every camera vector back to tick 1's
@@ -4917,6 +5069,7 @@ void hook_h2_extra(psprecomp::Runtime &rt, AllegrexContext &c) {
     // a dying enemy): all their nodes are extrapolated from their last two real
     // frames. ALJIBAXC_FPS60_EXTRAPOLATE=0: they keep the real frame's pose.
     keep_player_mirror(rt);
+    title_clock(rt);
     const std::vector<std::uint32_t> stopped = snake_stopped(rt);
     g_hold_all_bones = !stopped.empty();
     const std::vector<std::uint32_t> shells = turtle_shells(rt);
