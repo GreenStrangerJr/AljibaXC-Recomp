@@ -1330,6 +1330,9 @@ struct VulkanRenderer::Impl {
     // Adreno 630 only what was drawn first at a pixel stayed (GitHub issue 9); the likely cause is its
     // driver clamping depth wrongly with such a range. On for Qualcomm; ALJIBAXC_DEPTH_FLIP=0/1 forces it.
     bool depth_flip{};
+    // AljibaXC: blended, alpha-tested draws that write depth are never joined into one GPU draw
+    // (Adreno draws marks when they are, KNOWN_ISSUES "Stage 8 start"; on by default on Qualcomm).
+    bool keep_cutouts_apart{};
     // z in [-w, w] becomes -z, so the shader's (z + w) / 2 becomes 1 - depth.
     static void reverse_z(std::array<float, 16> &transform) {
         for (const std::size_t i : {2u, 6u, 10u, 14u}) transform[i] = -transform[i];
@@ -2530,6 +2533,12 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
         impl.depth_flip = set ? forced[0] == '1' : device.vendorID == 0x5143u;   // Qualcomm
         std::cout << "[render] reversed depth ranges flipped: " << (impl.depth_flip ? "yes" : "no")
                   << (set ? " (ALJIBAXC_DEPTH_FLIP)" : "") << "\n";
+        const char *apart = std::getenv("ALJIBAXC_MERGE_APART");
+        const bool apart_set = apart != nullptr && (apart[0] == '0' || apart[0] == '1');
+        impl.keep_cutouts_apart = apart_set ? apart[0] == '1' : device.vendorID == 0x5143u;   // Qualcomm
+        std::cout << "[render] blended alpha-tested depth-writing draws joined: "
+                  << (impl.keep_cutouts_apart ? "no" : "yes") << (apart_set ? " (ALJIBAXC_MERGE_APART)" : "")
+                  << "\n";
     }
     std::cout << "[render] robust buffer access " << (impl.robust_buffers ? "on" : "off") << "\n";
     VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
@@ -8030,6 +8039,9 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
             // ones: their vertices are kept on the CPU too, one after another
             // like the group's, so blended ones can replace the group's.
             if (join && impl.interpolating && skinned != impl.group_skinned) join = false;
+            // AljibaXC: see keep_cutouts_apart (KNOWN_ISSUES "Stage 8 start").
+            const bool alone = impl.keep_cutouts_apart && key.blend && key.alpha_test && key.depth_write;
+            if (join && alone) join = false;
             if (join) {
                 rebase = static_cast<std::uint32_t>(
                     (vertex_start - group.vertex_base) / (raw ? call.raw_stride : sizeof(GpuVertex)));
@@ -8058,6 +8070,7 @@ void VulkanRenderer::Impl::submit_back(const DrawCall &call, const DrawResolved 
             group.vertex_end = draw_end;
             group.index_count += draw_count;
             ++group.draws;
+            if (alone) impl.flush_group();   // the next draw does not join it either
         }
         impl.vertex_offset = draw_end;
         ++impl.draws;

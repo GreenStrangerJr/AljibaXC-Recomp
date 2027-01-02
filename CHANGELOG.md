@@ -24,6 +24,7 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 - 60 fps: the green knight's chain stays in his hand when he throws the iron ball.
 - 60 fps: a dying crow's feathers fly smoothly from the first picture.
 - 60 fps: effect particles move by the game's own speeds, and stand still while the game is paused.
+- Android: no more dark marks at the start of Stage 8 on Snapdragon devices.
 
 ## [1.04] - 2026-12-26
 
