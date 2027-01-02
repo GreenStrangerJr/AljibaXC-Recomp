@@ -321,6 +321,45 @@ std::unique_ptr<TexturePack> TexturePack::open(
     return pack;
 }
 
+// AljibaXC: a pack built into the program (embedded_pack.hpp): its textures.ini and
+// the images it names, read from memory. [games] overrides are not read.
+std::unique_ptr<TexturePack> TexturePack::open_embedded(
+    const EmbeddedFile *files, std::size_t count, const std::string &label, std::string &error) {
+    std::unique_ptr<TexturePack> pack(new TexturePack());
+    pack->directory_ = path_from_utf8(label);
+    const EmbeddedFile *ini = nullptr;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (files[i].name == nullptr || files[i].data == nullptr) continue;
+        const std::string name = lower(files[i].name);
+        pack->embedded_[name] = {files[i].data, static_cast<std::size_t>(files[i].size)};
+        if (name == "textures.ini") ini = &files[i];
+    }
+    if (ini == nullptr) {
+        error = label + ": no textures.ini";
+        return nullptr;
+    }
+    std::istringstream text(std::string(reinterpret_cast<const char *>(ini->data), static_cast<std::size_t>(ini->size)));
+    if (!pack->load_ini(text, label + "/textures.ini", false, error)) return nullptr;
+    if (pack->options_.hash == TexturePackHash::Quick) {
+        pack->options_.ignore_address = false;
+        pack->options_.reduce_hash = false;
+    }
+    // Hash-named images, as scan_hash_named_files() finds them in a folder.
+    for (const auto &[name, data] : pack->embedded_) {
+        if (name.find('/') != std::string::npos || name.size() <= 4u || name.substr(name.size() - 4u) != ".png") continue;
+        const std::string stem = name.substr(0, name.size() - 4u);
+        TexturePackKey key;
+        int level = 0;
+        if (is_hex_name(stem) && parse_key(stem, key, level) && level == 0) pack->entries_.try_emplace(key, name);
+    }
+    if (pack->entries_.empty()) {
+        error = label + ": no textures";
+        return nullptr;
+    }
+    pack->loaders_.emplace_back([p = pack.get()] { p->loader_main(); });
+    return pack;
+}
+
 bool TexturePack::inspect(
     const std::filesystem::path &directory, const std::string &game_id, TexturePackInfo &info, std::string &error) {
     info = {};
@@ -438,6 +477,10 @@ bool TexturePack::load_ini(const std::filesystem::path &path, bool is_override, 
         error = "cannot read " + path_to_utf8(path);
         return false;
     }
+    return load_ini(file, path_to_utf8(path.filename()), is_override, error);
+}
+
+bool TexturePack::load_ini(std::istream &file, const std::string &label, bool is_override, std::string &error) {
     std::string section;
     std::string line;
     bool hash_given = false;
@@ -487,7 +530,7 @@ bool TexturePack::load_ini(const std::filesystem::path &path, bool is_override, 
             TexturePackKey key;
             int level = 0;
             if (!parse_key(name, key, level)) {
-                std::cerr << "[texpack] " << path_to_utf8(path.filename()) << ":" << line_number
+                std::cerr << "[texpack] " << label << ":" << line_number
                           << ": not a texture key: " << name << "\n";
                 continue;
             }
@@ -585,7 +628,8 @@ typename Map::const_iterator TexturePack::lookup(const Map &map, const TexturePa
 }
 
 std::shared_ptr<Replacement> TexturePack::find(
-    const GuestMemory &memory, const TextureState &texture, std::uint16_t max_seen_v) {
+    const GuestMemory &memory, const TextureState &texture, std::uint16_t max_seen_v, bool *listed) {
+    if (listed != nullptr) *listed = false;
     TexturePackKey key;
     std::uint32_t covered_width = 0u, covered_height = 0u;
     if (!compute_texture_pack_key(memory, texture, max_seen_v, options_, key, covered_width, covered_height))
@@ -601,12 +645,20 @@ std::shared_ptr<Replacement> TexturePack::find(
                                                        : " (not in the pack)")
                   << "\n";
     }
+    if (listed != nullptr) *listed = entry != entries_.end();
     if (!found) return nullptr;
     auto [file, inserted] = files_.try_emplace(entry->second);
     if (inserted) {
         auto replacement = std::make_shared<Replacement>();
+        replacement->owner = this;
         replacement->name = entry->second;
         replacement->file = directory_ / path_from_utf8(entry->second);
+        if (!embedded_.empty()) {
+            if (const auto data = embedded_.find(lower(entry->second)); data != embedded_.end()) {
+                replacement->embedded = data->second.first;
+                replacement->embedded_size = data->second.second;
+            }
+        }
         replacement->texture_width = texture.width;
         replacement->texture_height = texture.height;
         replacement->covered_width = covered_width;
@@ -674,8 +726,12 @@ void TexturePack::loader_main() {
 }
 
 void TexturePack::decode(Replacement &replacement) {
-    std::vector<std::uint8_t> bytes = read_file(replacement.file);
-    if (bytes.empty()) {
+    std::vector<std::uint8_t> bytes;
+    if (replacement.embedded != nullptr)
+        bytes.assign(replacement.embedded, replacement.embedded + replacement.embedded_size);
+    else if (embedded_.empty())
+        bytes = read_file(replacement.file);
+    if (bytes.empty() && embedded_.empty()) {
         std::filesystem::path folded;
         {
             std::lock_guard lock(resolve_mutex_);

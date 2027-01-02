@@ -19,7 +19,10 @@
 //   GRAPHICS: WALLPAPER (the game's TYPE 1-6, and 7), resolution, scaling, 2D and 3D textures
 //   LANGUAGE: DXC VOICE (the game's), ROB VOICE, SOTN VOICE, and on the European disc
 //            TEXT: the language of all the games' text (the game restarts on leaving OPTIONS)
-//   EXTRA: CHEATS (infinite health, infinite hearts, unlock games), SAVE FILE, RESTORE DEFAULTS
+//   EXTRA: CHEATS (infinite health, infinite hearts, unlock games), TEXTURE PACK,
+//            SAVE FILE, RESTORE DEFAULTS
+//   TEXTURE PACK: HD PACK (an installed HD texture pack on or off), COMPATIBILITY (our
+//            own pack's textures win over the HD pack's; core/gpu/embedded_pack.hpp)
 //   SAVE FILE: import, export (the system's folder dialog), erase (YES / NO)
 // While the cursor is on DISPLAY SIZE or WALLPAPER, the background is the game's own
 // preview (its DISPLAY SIZE and WALLPAPER screens draw the same).
@@ -742,7 +745,7 @@ const char *text(int label) { return kLabels[table_index(dir_now())][label]; }
 
 // ---- The screens ---------------------------------------------------------------
 enum Mode { kMain, kRecomp, kDisplay, kGraphics, kSaves, kAskRestore, kAskErase, kGame, kVoice, kTouch,
-            kKeyConfig };   // kKeyConfig: back to the game's GAME SETTINGS, on TOUCHSCREEN
+            kKeyConfig, kTexPack };   // kKeyConfig: back to the game's GAME SETTINGS, on TOUCHSCREEN
 Mode g_mode = kMain;
 struct Pending { bool on = false; Mode mode = kMain; int cursor = 0; } g_pending;
 NativeMenuServices g_services;
@@ -757,8 +760,9 @@ struct DialogResult { std::mutex lock; bool done = false; int action = 0; std::s
 
 int entries(Mode m) {
     switch (m) {
-    case kRecomp: return 3;
+    case kRecomp: return 4;
     case kSaves: return 3;
+    case kTexPack: return 2;
     case kGame: return 3;
     case kVoice: return current_release().five_languages ? 4 : 3;   // TEXT: the European disc
     case kTouch: return 2;
@@ -775,9 +779,10 @@ bool disabled(Mode m, int i) {
 #endif
     if (m == kSaves && (i == 0 || i == 1)) return !g_services.pick_folder;
     if (m == kSaves && i == 2) return !g_services.erase_saves;
+    if (m == kTexPack && i == 1) return settings().texture_pack == 0;   // COMPATIBILITY: only with the HD pack
     return false;
 }
-bool has_values(Mode m) { return m == kDisplay || m == kGraphics || m == kGame || m == kVoice || m == kTouch; }
+bool has_values(Mode m) { return m == kDisplay || m == kGraphics || m == kGame || m == kVoice || m == kTouch || m == kTexPack; }
 bool g_touch_entry = false;              // TOUCHSCREEN on GAME SETTINGS (install_native_menu)
 
 // VOICE LANGUAGE (OPTIONS' entry 3) is our screen: DXC is the game's own choice
@@ -852,6 +857,7 @@ std::string title_text(Mode m) {
     case kDisplay: return text(L_DISPLAY);
     case kGraphics: return text(L_GRAPHICS);
     case kSaves: return text(L_SAVES);
+    case kTexPack: return text(L_TEX_PACK);
     case kAskRestore: return text(L_Q_RESTORE);
     case kAskErase: return text(L_Q_ERASE);
     default: return "";
@@ -866,9 +872,12 @@ std::pair<std::string, std::string> entry_text(Mode m, int i) {
         return {text(names[i]), ""};
     }
     case kRecomp: {
-        static const int names[] = {L_GAME, L_SAVES, L_RESTORE};
+        static const int names[] = {L_GAME, L_TEX_PACK, L_SAVES, L_RESTORE};
         return {text(names[i]), ""};
     }
+    case kTexPack:
+        if (i == 0) return {text(L_HD_PACK), text(s.texture_pack ? L_ON : L_OFF)};
+        return {text(L_COMPAT), text(s.texture_compat ? L_ON : L_OFF)};
     case kDisplay:
         switch (i) {
         case 0: return {text(L_DISPLAY_SIZE), text(display_full() ? L_FULL : L_NORMAL)};
@@ -1030,11 +1039,12 @@ std::pair<Mode, int> parent(Mode m) {
     case kRecomp: return {kMain, 4};
     case kDisplay: return {kMain, 1};
     case kGraphics: return {kMain, 2};
-    case kSaves: return {kRecomp, 1};
+    case kSaves: return {kRecomp, 2};
     case kGame: return {kRecomp, 0};
+    case kTexPack: return {kRecomp, 1};
     case kVoice: return {kMain, 3};
     case kTouch: return {kKeyConfig, kKcTouch};
-    case kAskRestore: return {kRecomp, 2};
+    case kAskRestore: return {kRecomp, 3};
     case kAskErase: return {kSaves, 2};
     default: return {kMain, 4};
     }
@@ -1098,6 +1108,14 @@ bool change(Mode m, int i, int dir) {
         case 2: s.unlock_games = s.unlock_games ? 0 : 1; save_settings(); break;
         default: return false;
         }
+    } else if (m == kTexPack) {
+        switch (i) {
+        case 0: s.texture_pack = s.texture_pack ? 0 : 1; break;
+        case 1: s.texture_compat = s.texture_compat ? 0 : 1; break;
+        default: return false;
+        }
+        apply(false);                                               // the renderer reloads its textures at the next frame
+        std::fprintf(stderr, "[recomp-menu] texture pack: HD pack %s, compatibility %s\n", s.texture_pack ? "on" : "off", s.texture_compat ? "on" : "off");
     } else if (m == kTouch) {
         switch (i) {
         case 0: s.touch_vibration = s.touch_vibration ? 0 : 1; break;
@@ -1210,8 +1228,8 @@ void hook_confirm_check(psprecomp::Runtime &rt, AllegrexContext &c) {
     if (has_values(g_mode)) { play(c, rt, change(g_mode, i, +1) ? kSoundMove : kSoundDenied, kLogicNext); return; }
     switch (g_mode) {
     case kRecomp:
-        if (i == 2) go(rt, c, kAskRestore, 1);
-        else go(rt, c, i == 0 ? kGame : kSaves, 0);
+        if (i == 3) go(rt, c, kAskRestore, 1);
+        else go(rt, c, i == 0 ? kGame : i == 1 ? kTexPack : kSaves, 0);
         break;
     case kSaves:
         if (i == 2) { go(rt, c, kAskErase, 1); break; }
@@ -1228,7 +1246,7 @@ void hook_confirm_check(psprecomp::Runtime &rt, AllegrexContext &c) {
             if (g_services.apply_video) g_services.apply_video();
             std::fprintf(stderr, "[recomp-menu] settings restored to their defaults\n");
         }
-        go(rt, c, kRecomp, 2);
+        go(rt, c, kRecomp, 3);
         break;
     case kAskErase:
         if (i == 0) {
@@ -1486,6 +1504,29 @@ void hook_labels(psprecomp::Runtime &rt, AllegrexContext &c) {
     draw_sprites(rt, c, list, 0, kAfterLabels);
 }
 
+// END GAME and a texture pack: a pack's image of press00 was made from the disc's, where
+// row 5 (END GAME's) is empty. With TEXTURE PACK > COMPATIBILITY on, the renderer draws
+// press00 as the game has it (kept_texture.hpp), END GAME included; the pack's other
+// images stay. Sent when the texture's copies or the language change. Planned: our own
+// HD press00 (DECISIONS 2027-01-01).
+void send_title_texture(const std::string &dir) {
+    static std::string sent_dir;
+    static std::vector<std::uint32_t> sent_addrs;
+    if (!g_services.kept_texture || !g_press.tex.w || (dir == sent_dir && g_press.addrs == sent_addrs)) return;
+    const Texture &t = g_press.tex;
+    if (g_press.probe + 256 > t.raw.size()) return;
+    sent_dir = dir;
+    sent_addrs = g_press.addrs;
+    core::gpu::KeptTexture kept;
+    kept.addresses = g_press.addrs;
+    kept.width = std::uint32_t(t.w);
+    kept.height = std::uint32_t(t.h);
+    kept.probe_offset = std::uint32_t(g_press.probe);                  // in rows our labels never reach (TexTarget::load)
+    kept.probe.assign(t.raw.begin() + std::ptrdiff_t(g_press.probe), t.raw.begin() + std::ptrdiff_t(g_press.probe + 256));
+    g_services.kept_texture(std::move(kept));
+    std::fprintf(stderr, "[recomp-menu] title menu texture kept from texture packs while COMPATIBILITY is on (%s)\n", dir.c_str());
+}
+
 // Title menu: START GAME, ORIGINAL GAME, SOUND TEST (when unlocked), OPTIONS and END GAME.
 void hook_title_items(psprecomp::Runtime &rt, AllegrexContext &c) {
     if (language_restart_due(rt)) rt.memory().store32(kFadeLevel, 255);   // black until the restart (native_menu_poll)
@@ -1493,6 +1534,7 @@ void hook_title_items(psprecomp::Runtime &rt, AllegrexContext &c) {
     if (g_press.load(dir) && g_press.rows.empty())
         g_press.set_row(kEndGameRow, render_text(kPressTables[press_index(dir)], kLabels[table_index(dir)][L_END_GAME], 8), 256);
     const bool have_end = g_press.sync(rt);
+    if (have_end) send_title_texture(dir);
     const int unlocked = int(c.gpr[16]);
     const bool second = c.gpr[2] != 0;                               // the second unlock test
     std::vector<int> rows = {1};

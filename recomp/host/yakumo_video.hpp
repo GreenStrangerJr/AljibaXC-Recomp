@@ -6,6 +6,7 @@
 // written back to VRAM once per present, for game code that reads it.
 #pragma once
 #include "backends.hpp"
+#include "core/gpu/kept_texture.hpp"
 #include <psprecomp/runtime.hpp>
 #include <chrono>
 #include <functional>
@@ -80,6 +81,8 @@ public:
     // while the game is paused, and pausing the frame schedule.
     aljibaxc::core::gpu::VulkanRenderer *renderer() const { return renderer_.get(); }
     void apply_settings();
+    // The title menu's texture, kept from a texture pack (native_menu.cpp, kept_texture.hpp).
+    void set_kept_texture(aljibaxc::core::gpu::KeptTexture kept);
     void pause();
 private:
     friend struct Tester;   // tests/menu_preview.cpp
@@ -101,6 +104,7 @@ private:
     bool interpolating_ = false;  // Yakumo's frame interpolation is on
     int applied_res_ = -1;        // gpu_res as last applied
     int applied_tex_ = -1, applied_screen_ = -1, applied_aspect_ = -1, applied_2d_ = -1;
+    int applied_pack_ = -1, applied_compat_ = -1;   // EXTRA > TEXTURE PACK
     // 60 fps (extra game frame): the frame's role (1 = after tick 1) and each
     // skinned mesh's bones, for the pose trace (ALJIBAXC_TRACE_POSE). The bones
     // are drawn as the game made them.

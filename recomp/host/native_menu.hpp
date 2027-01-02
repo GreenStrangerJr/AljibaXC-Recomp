@@ -3,6 +3,7 @@
 // (native_menu.cpp).
 #pragma once
 #include <psprecomp/runtime.hpp>
+#include "core/gpu/kept_texture.hpp"
 #include <functional>
 #include <string>
 
@@ -18,6 +19,8 @@ struct NativeMenuServices {
     std::function<bool()> erase_saves;                      // the game's saves (kept in save-backups)
     std::function<void(bool preview)> apply_touch;          // Android: touch controls' settings changed; preview:
                                                             // shown whatever the controller (TOUCHSCREEN open)
+    std::function<void(core::gpu::KeptTexture)> kept_texture;     // the title menu's texture (END GAME in it):
+                                                            // never from a texture pack with COMPATIBILITY on
 };
 void set_native_menu_services(NativeMenuServices s);
 // Needs the AOT code generated with the menus' hooks (the build scripts' hook list).

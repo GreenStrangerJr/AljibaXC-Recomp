@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // BOSS RUSH for two players on one machine: a prototype, off unless ALJIBAXC_LOCAL2P=1.
-// European BOOT.BIN only (the code addresses below have no US counterpart in release.cpp).
+// European, USA and Korean BOOT.BIN (addresses translated by release.cpp; tools/region, 2027-01-02).
 //
 // The game's own two-player rush runs over ad hoc: each PSP simulates its own player and
 // is told where the other one is. Here one game plays both. What is done, all of it from outside the generated code:
@@ -22,6 +22,15 @@
 // player 2's name until then. The back button there gives the seat back.
 // Known limits: the camera follows player 1; either player's death ends the rush (the
 // game's rule); --record does not keep player 2's input.
+//
+// The main game (prototype, ALJIBAXC_LOCAL2P_CAMPAIGN=1, game stage 1 only): TaskGame's state 8
+// makes the player tasks, one in the main game (the character from the save slot, or
+// from the mode settings when started from the menu) and, in an ad hoc session, both
+// (net_character_get(0)'s, then the other). For that one state the session is made an ad
+// hoc one with player 1's character, so the game's own code makes both; after it the
+// session is put back and the two-player flag stays on for the stage. Player 2 joins by
+// pressing a button on another device. Not yet: player 2 pulled back when off screen,
+// hidden in scenes, deaths and lives, saves (see docs/HANDOFF.md).
 #include "local_coop.hpp"
 #include "backends.hpp"
 #include "kernel.hpp"
@@ -50,31 +59,41 @@ using psprecomp::Runtime;
 
 constexpr std::uint32_t kBase = 0x08804000;
 // Functions
-constexpr std::uint32_t kPlayerInit = kBase + 0x82720;      // (player, character): sets kPlayer1 or kPlayer2 and kIsLocal
-constexpr std::uint32_t kPlayerUpdate = kBase + 0x82994;    // (player): both characters' updates end in it
-constexpr std::uint32_t kPickUp = kBase + 0x848CC;          // (player, item)
-constexpr std::uint32_t kPadProcess = kBase + 0x120614;     // (pad, sample): once at the start of each tick
-constexpr std::uint32_t kTaskNetUpdate = kBase + 0xD5DA0;   // the BOSS RUSH menus
-constexpr std::uint32_t kItemPicksUp = kBase + 0x1D4C58, kItemPicksUpAlone = kBase + 0x1D4C98;   // where kPickUp returns to
+constexpr BootAddr kPlayerInit = kBase + 0x82720;      // (player, character): sets kPlayer1 or kPlayer2 and kIsLocal
+constexpr BootAddr kPlayerUpdate = kBase + 0x82994;    // (player): both characters' updates end in it
+constexpr BootAddr kPickUp = kBase + 0x848CC;          // (player, item)
+constexpr BootAddr kPadProcess = kBase + 0x120614;     // (pad, sample): once at the start of each tick
+constexpr BootAddr kTaskNetUpdate = kBase + 0xD5DA0;   // the BOSS RUSH menus
+constexpr BootAddr kTaskGameUpdate = kBase + 0x511C4;  // (TaskGame): state at +0x30 (jump table 0x230FD4)
+constexpr BootAddr kItemPicksUp = kBase + 0x1D4C58, kItemPicksUpAlone = kBase + 0x1D4C98;   // where kPickUp returns to
 // Globals
-constexpr std::uint32_t kTwoPlayers = kBase + 0x2EE474;
-constexpr std::uint32_t kArea = kBase + 0x2EE47C;
-constexpr std::uint32_t kRunTimer = kBase + 0x2EE494;
-constexpr std::uint32_t kPad = kBase + 0x2EE8AC, kPadSize = 0x98;
-constexpr std::uint32_t kTaskManager = kBase + 0x2EE950, kTaskGameVtable = kBase + 0x2EC5BC;
-constexpr std::uint32_t kPlayer1 = kBase + 0x2EF624, kPlayer2 = kBase + 0x2EF628;
-constexpr std::uint32_t kHealth = kBase + 0x3F5A28, kHearts = kBase + 0x3F5A2A;   // a byte for each player
-constexpr std::uint32_t kSubweapon = kBase + 0x3F5A2C;                            // one byte: the local player's
-constexpr std::uint32_t kNetError = kBase + 0x486E74, kNetState = kBase + 0x486ED4, kNetEvents = kBase + 0x486ED8;
-constexpr std::uint32_t kIsHost = kBase + 0x486EE0;
-constexpr std::uint32_t kPartnerName = kBase + 0x486F3A, kPartnerNameLength = kBase + 0x486F44;   // letters as native_menu_name has them
+constexpr BootAddr kSession = kBase + 0x2EE470;        // g_game_session: 1 ad hoc, 2 from the menu
+constexpr BootAddr kTwoPlayers = kBase + 0x2EE474;
+constexpr BootAddr kStage = kBase + 0x2EE484;          // as debug_warp.cpp; set in state 0x17, after the players are made
+constexpr BootAddr kAreaStage = kBase + 0x2C0910;      // a byte for each area: its stage (debug_warp.cpp)
+constexpr std::uint32_t kAreas = 105;
+constexpr BootAddr kModeSettings = kBase + 0x47C3BC;   // mode_settings_get (0x825F0); +4 the character
+constexpr BootAddr kSaveSlot = kBase + 0x3701AC;       // story_character_get (0x2D794): slot, records of 0x1FC, character at +0x1D0
+constexpr BootAddr kNetCharacter0 = kBase + 0x486F48, kNetCharacter1 = kBase + 0x486EFC;   // net_character_get(0) / (1)
+constexpr BootAddr kArea = kBase + 0x2EE47C;
+constexpr BootAddr kRunTimer = kBase + 0x2EE494;
+constexpr BootAddr kPad = kBase + 0x2EE8AC;
+constexpr std::uint32_t kPadSize = 0x98;
+constexpr BootAddr kTaskManager = kBase + 0x2EE950, kTaskGameVtable = kBase + 0x2EC5BC;
+constexpr BootAddr kPlayer1 = kBase + 0x2EF624, kPlayer2 = kBase + 0x2EF628;
+constexpr BootAddr kHealth = kBase + 0x3F5A28, kHearts = kBase + 0x3F5A2A;   // a byte for each player
+constexpr BootAddr kSubweapon = kBase + 0x3F5A2C;                            // one byte: the local player's
+constexpr BootAddr kNetError = kBase + 0x486E74, kNetState = kBase + 0x486ED4, kNetEvents = kBase + 0x486ED8;
+constexpr BootAddr kIsHost = kBase + 0x486EE0;
+constexpr BootAddr kPartnerName = kBase + 0x486F3A, kPartnerNameLength = kBase + 0x486F44;   // letters as native_menu_name has them
 constexpr std::uint32_t kCircle = 0x2000;
-constexpr std::uint32_t kQuestionFade = kBase + 0x486614;   // the box with a question and Yes / No: 0 when closed
-constexpr std::uint32_t kPadPressed = kPad + 0x30, kConfirmButtons = kPad + 0x38;
-constexpr std::uint32_t kPlaySound = kBase + 0x7E0F4, kSoundBank = kBase + 0x4450D0, kSystemSounds = kBase + 0x2C8398;
+constexpr BootAddr kQuestionFade = kBase + 0x486614;   // the box with a question and Yes / No: 0 when closed
+constexpr BootAddr kPadPressed = kPad + 0x30, kConfirmButtons = kPad + 0x38;
+constexpr BootAddr kPlaySound = kBase + 0x7E0F4, kSoundBank = kBase + 0x4450D0, kSystemSounds = kBase + 0x2C8398;
 constexpr std::uint32_t kRefused = 3;                       // of the system sounds: as for a course still locked (0xD7604)
 constexpr std::uint32_t kClientEntry = 2;                   // of the BOSS RUSH menu
-constexpr std::uint32_t kReceived = kBase + 0x488030, kReceivedSize = kBase + 0x2C8320, kPacketHeader = 0x1C;
+constexpr BootAddr kReceived = kBase + 0x488030, kReceivedSize = kBase + 0x2C8320;
+constexpr std::uint32_t kPacketHeader = 0x1C;
 // Fields
 constexpr std::uint32_t kIsLocal = 0x466;                   // of a player
 constexpr std::uint32_t kPosition = 0x40, kPositionCopies[] = {0x40, 0x50, 0x60, 0x2C0};   // x, y, z, 1
@@ -84,8 +103,17 @@ constexpr std::uint32_t kCursor = 0x38, kConfirmed = 0x40;  // of TaskNet
 constexpr std::uint32_t kExitCounter = 0x118;               // of TaskGame: ticks player 1 has been at the exit
 constexpr std::uint32_t kFadeIn = 0x0A, kMenu = 0x14, kAskNetwork = 0x15, kToCourse = 0x17, kCourse = 0x64, kPickFirst = 0x6F, kPickLast = 0x70;
 constexpr std::uint32_t kMaxHealth = 0x5C, kMaxHearts = 99;
+constexpr std::uint32_t kMakePlayers = 8;                  // TaskGame state (0x519B8)
+constexpr std::uint32_t kChooseFiles = 3;                  // TaskGame state (0x51658): sets kCharacterFiles, state 4 loads them
+constexpr std::uint32_t kCharacterFiles = 0x48, kBothCharacters = 0x11;   // of TaskGame: 0x01 Richter, 0x10 Maria
+constexpr std::uint32_t kCampaignStage = 1;                // the prototype's one stage (game stage 1)
+constexpr std::uint32_t kCameraRequests = 0x533;           // of a player: 1 in the main game (Player_init), item crash camera (0xF20AC)
+constexpr std::uint32_t kAdHoc = 1;
 
-Runtime::RecompiledFunction g_player_init, g_player_update, g_pick_up, g_pad_process, g_net_update;
+Runtime::RecompiledFunction g_player_init, g_player_update, g_pick_up, g_pad_process, g_net_update, g_game_update;
+bool g_campaign = false;        // the session is the main game's (ALJIBAXC_LOCAL2P_CAMPAIGN)
+bool g_making = false;          // TaskGame's state 8 is running from game_update (call_guest comes back to it)
+std::uint32_t g_host_before = 0;   // kIsHost before the main game's co-op
 bool g_session = false;         // started from the lobby below
 bool g_in_stage = false;
 bool g_swapped = false;         // player 2's things are in player 1's places
@@ -179,8 +207,10 @@ void follow_placing(GuestMemory &m, std::uint32_t p2) {
 void pad_process(Runtime &rt, AllegrexContext &c) {
     if (g_session && !g_swapped && c.gpr[4] == kPad) {
         auto &m = rt.memory();
+        if (g_campaign && !task_game(m)) m.store32(kTwoPlayers, 0);     // left the game (title, game over)
         if (m.load32(kTwoPlayers) == 0) {                   // back in the BOSS RUSH menu, or left it
-            g_session = g_in_stage = false;
+            if (g_campaign) m.store32(kIsHost, g_host_before);
+            g_session = g_in_stage = g_campaign = false;
             input().coop(false);
             std::fprintf(stderr, "[local2p] v%u session over\n", kernel().vcount());
         } else {
@@ -194,7 +224,7 @@ void pad_process(Runtime &rt, AllegrexContext &c) {
                 std::fprintf(stderr, "[local2p] v%u player 2 %s\n", kernel().vcount(), in_stage ? "is in the stage" : "has left the stage");
             }
             if (!game || m.load8(kHealth + 1u) == 0) g_subweapon2 = 0;      // a new rush begins without one
-            if (game) {
+            if (game) {                                     // the main game too: state 0x18 (0x528C4) waits for "ready"
                 Messages out(m);
                 out.add(5);                                 // ready
                 out.add(6, m.load32(game + kExitCounter));  // at the exit as soon as player 1 is
@@ -258,6 +288,7 @@ void player_init(Runtime &rt, AllegrexContext &c) {
         kernel().call_guest(c, kPlayerInit, {player, c.gpr[5], c.gpr[6], c.gpr[7]}, [&rt, player](AllegrexContext &ctx, std::uint32_t v) {
             g_initializing = false;
             if (v && player == rt.memory().load32(kPlayer2)) rt.memory().store8(player + kIsLocal, 1);
+            if (v && g_campaign && player == rt.memory().load32(kPlayer1)) rt.memory().store8(player + kCameraRequests, 1);   // as alone
             Kernel::finish(ctx, v);
         });
         return;
@@ -355,23 +386,105 @@ void net_update(Runtime &rt, AllegrexContext &c) {
     g_net_update(rt, c);
 }
 
+// ---------------- the main game
+bool campaign_enabled() {
+    static const bool on = [] { const char *e = std::getenv("ALJIBAXC_LOCAL2P_CAMPAIGN"); return e && std::strcmp(e, "0") != 0; }();
+    return on;
+}
+
+// The character the main game would make (TaskGame state 8, sessions other than ad hoc).
+std::uint32_t campaign_character(GuestMemory &m) {
+    if (m.load32(kSession) == 2u) return m.load32(kModeSettings + 4u) ? 1u : 0u;
+    const std::uint32_t at = std::uint32_t(kSaveSlot) + m.load32(kSaveSlot) * 0x1FCu + 0x1D0u;   // as story_character_get
+    return m.contains(at, 4u) && m.load32(at) ? 1u : 0u;
+}
+
+// g_stage may still be the last stage's while the players are made: go by the area's.
+std::uint32_t area_stage(GuestMemory &m) {
+    const std::uint32_t area = m.load32(kArea);
+    return area < kAreas ? m.load8(kAreaStage + area) : m.load32(kStage);
+}
+
+void game_update(Runtime &rt, AllegrexContext &c) {
+    auto &m = rt.memory();
+    const std::uint32_t game = c.gpr[4];
+    // TaskGame's state is at +0x30, as TaskNet's.
+    const bool main_game = !g_making && m.contains(game, 0x120u) && m.load32(kSession) != kAdHoc && !(g_session && !g_campaign);
+    if (main_game && m.load32(game + kState) == kChooseFiles && area_stage(m) == kCampaignStage) {
+        // Both characters' files: alone, state 3 picks the one character's (ad hoc: both, 0x5172C).
+        g_making = true;
+        kernel().call_guest(c, kTaskGameUpdate, {game, c.gpr[5], c.gpr[6], c.gpr[7]}, [&rt, game](AllegrexContext &ctx, std::uint32_t v) {
+            auto &mm = rt.memory();
+            g_making = false;
+            if (mm.load32(game + kState) == kChooseFiles + 1u) {
+                mm.store32(game + kCharacterFiles, mm.load32(game + kCharacterFiles) | kBothCharacters);
+                std::fprintf(stderr, "[local2p] v%u both characters' files\n", kernel().vcount());
+            }
+            Kernel::finish(ctx, v);
+        });
+        return;
+    }
+    if (main_game && m.load32(game + kState) == kMakePlayers) {
+        const std::uint32_t area = m.load32(kArea), stage = area_stage(m);
+        std::fprintf(stderr, "[local2p] v%u making the players: area %u, stage %u (g_stage %u), session %u\n", kernel().vcount(), area, stage, m.load32(kStage), m.load32(kSession));
+        if (stage != kCampaignStage) {
+            if (g_campaign) {                               // another stage: one player again
+                m.store32(kTwoPlayers, 0);
+                m.store32(kIsHost, g_host_before);
+                g_session = g_in_stage = g_campaign = false;
+                input().coop(false);
+                std::fprintf(stderr, "[local2p] v%u stage %u: main game co-op off (stage %u only)\n", kernel().vcount(), stage, kCampaignStage);
+            }
+        } else {
+            const std::uint32_t character = campaign_character(m);
+            const std::uint32_t session = m.load32(kSession), net0 = m.load32(kNetCharacter0), net1 = m.load32(kNetCharacter1);
+            m.store32(kSession, kAdHoc);
+            m.store32(kTwoPlayers, 1);
+            m.store32(kNetError, 0); m.store32(kNetState, 0);  // as start_session: 0xD5AC8 stops state 0x18 otherwise
+            m.store32(kNetEvents, m.load32(kNetEvents) & ~0xE10u);
+            if (!g_campaign) g_host_before = m.load32(kIsHost);
+            m.store32(kIsHost, 1);                          // as start_session: enemies and the rest are this machine's (119 readers of 0xD423C)
+            m.store32(kPlayer1, 0); m.store32(kPlayer2, 0);    // Player_init takes the first free place
+            // State 8 makes net_character_get(1)'s first (0x519D4), and Player_init makes the first player 1.
+            m.store32(kNetCharacter1, character); m.store32(kNetCharacter0, 1u - character);
+            if (!g_campaign) {
+                g_held2 = ~0u; g_joined = false; g_subweapon2 = 0;
+                input().coop(true);
+            }
+            g_session = g_campaign = true; g_in_stage = false;
+            g_character1 = character;
+            m.store8(kHealth + 1u, m.load8(kHealth));           // player 2 starts as player 1 is
+            m.store8(kHearts + 1u, m.load8(kHearts));
+            std::fprintf(stderr, "[local2p] v%u stage %u: main game co-op, player 1 %s, player 2 %s\n", kernel().vcount(), stage,
+                         character ? "Maria" : "Richter", character ? "Richter" : "Maria");
+            g_making = true;
+            kernel().call_guest(c, kTaskGameUpdate, {game, c.gpr[5], c.gpr[6], c.gpr[7]}, [&rt, session, net0, net1](AllegrexContext &ctx, std::uint32_t v) {
+                auto &mm = rt.memory();
+                g_making = false;
+                mm.store32(kSession, session);
+                mm.store32(kNetCharacter0, net0); mm.store32(kNetCharacter1, net1);
+                Kernel::finish(ctx, v);
+            });
+            return;
+        }
+    }
+    c.pc = kTaskGameUpdate;
+    g_game_update(rt, c);
+}
+
 } // namespace
 
 bool local_coop_enabled() {
-    static const bool on = [] { const char *e = std::getenv("ALJIBAXC_LOCAL2P"); return e && std::strcmp(e, "0") != 0; }();
+    static const bool on = [] { const char *e = std::getenv("ALJIBAXC_LOCAL2P"); return (e && std::strcmp(e, "0") != 0) || campaign_enabled(); }();
     return on;
 }
 bool local_coop_active() { return g_session; }
 std::uint32_t local_coop_partner_character() { return 1u - g_character1; }
 
 void local_coop_install(Runtime &rt) {
-    g_session = g_in_stage = g_swapped = g_in_menu = g_initializing = false;      // BOOT.BIN may be started again (the extras, the text language)
+    g_session = g_in_stage = g_swapped = g_in_menu = g_initializing = g_campaign = g_making = false;      // BOOT.BIN may be started again (the extras, the text language)
     if (!local_coop_enabled()) return;
     input().coop(false);
-    if (current_release().code != Release::Europe) {
-        std::fprintf(stderr, "[local2p] the European disc only\n");
-        return;
-    }
     const struct { std::uint32_t at; Runtime::RecompiledFunction *original, wrapper; const char *name; } hooks[] = {
         {kPlayerInit, &g_player_init, &player_init, "local2p_player_init"},
         {kPlayerUpdate, &g_player_update, &player_update, "local2p_player_update"},
@@ -386,6 +499,14 @@ void local_coop_install(Runtime &rt) {
         }
     for (const auto &h : hooks) rt.register_function(h.at, h.wrapper, h.name);
     std::fprintf(stderr, "[local2p] on: BOSS RUSH, COOP\n");
+    if (campaign_enabled()) {
+        if (!(g_game_update = rt.lookup_function(kTaskGameUpdate))) {
+            std::fprintf(stderr, "[local2p] no code at %08X: main game co-op off\n", std::uint32_t(kTaskGameUpdate));
+            return;
+        }
+        rt.register_function(kTaskGameUpdate, &game_update, "local2p_game");
+        std::fprintf(stderr, "[local2p] on: main game, stage %u (prototype)\n", kCampaignStage);
+    }
 }
 
 } // namespace aljibaxc

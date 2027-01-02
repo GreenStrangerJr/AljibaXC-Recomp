@@ -45,8 +45,12 @@ struct TexturePackLocation {
     std::filesystem::path folder;
     Source source{Source::Installed};
 };
-[[nodiscard]] TexturePackLocation texture_pack_location(
-    const std::filesystem::path &textures_root, const std::string &game_id, const std::string &in_place);
+// AljibaXC: `players_root` (the "textures" folder beside the program) comes before
+// `textures_root`: <players_root>/<id> when that folder exists, else
+// <textures_root>/<id> when that one does (the older place, still read), else
+// <players_root>/<id>, where a pack is expected. Empty `players_root`: as before.
+[[nodiscard]] TexturePackLocation texture_pack_location(const std::filesystem::path &textures_root,
+    const std::string &game_id, const std::string &in_place, const std::filesystem::path &players_root = {});
 
 struct TexturePackCheck {
     std::filesystem::path chosen; // what the player picked

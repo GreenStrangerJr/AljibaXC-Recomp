@@ -72,8 +72,12 @@ constexpr Range kUsaBoot[] = {
     {0x088497C0u, 0x0884D2C8u, -0x984},
     {0x0884F71Cu, 0x0884F74Cu, -0x984},
     {0x08850B18u, 0x08850E5Cu, -0x984},
+    {0x088551C4u, 0x08855290u, -0x984},   // local_coop (tools/region 2027-01-02, exact match)
     {0x0886B0ECu, 0x0886BC20u, -0x984},     // fps60 (tools/region 2027-01-02, exact match)
     {0x088820F4u, 0x08882194u, -0x984},
+    {0x08886720u, 0x08886964u, -0x984},   // local_coop (tools/region 2027-01-02, exact match)
+    {0x08886994u, 0x088869F4u, -0x984},   // local_coop (tools/region 2027-01-02, exact match)
+    {0x088888CCu, 0x0888892Cu, -0x984},   // local_coop (tools/region 2027-01-02, exact match)
     {0x08896964u, 0x08897204u, -0xA2C},     // fps60 (tools/region 2027-01-02, exact match)
     {0x088972CCu, 0x08897C30u, -0xA2C},     // fps60 (tools/region 2027-01-02, exact match)
     {0x088AFCFCu, 0x088B03C8u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
@@ -83,7 +87,9 @@ constexpr Range kUsaBoot[] = {
     {0x088C4164u, 0x088C4524u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
     {0x088D521Cu, 0x088D5544u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
     {0x088D5788u, 0x088D5CE4u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x088D9DA0u, 0x088DA730u, -0xD80},   // local_coop (tools/region 2027-01-02, aligned; ±6 words equal)
     {0x0890AC1Cu, 0x0890BC38u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x08924614u, 0x089248D0u, -0xD80},   // local_coop (tools/region 2027-01-02, exact match)
     {0x08979380u, 0x089799BCu, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
     {0x08992EB0u, 0x08993364u, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
     {0x089A0264u, 0x089A0B3Cu, -0xD80},     // fps60 (tools/region 2027-01-02, exact match)
@@ -91,6 +97,7 @@ constexpr Range kUsaBoot[] = {
     {0x089CB908u, 0x089CC390u, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
     {0x089D1260u, 0x089D12ACu, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
     {0x089D5604u, 0x089D5E74u, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
+    {0x089D864Cu, 0x089D8F00u, -0xE54},   // local_coop (tools/region 2027-01-02, exact match)
     {0x089D9B7Cu, 0x089DA0A4u, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
     {0x089ECAD4u, 0x089EE0F4u, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)
     {0x08A006B0u, 0x08A00AFCu, -0xE54},     // fps60 (tools/region 2027-01-02, exact match)

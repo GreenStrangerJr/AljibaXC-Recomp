@@ -45,6 +45,7 @@ struct Settings {
     bool sharp_screen{};             // nearest instead of linear scaling to the window
     bool sharp_textures{};           // nearest instead of linear texture sampling
     bool texture_pack{true};         // draw an installed HD texture pack's images instead of the game's
+    bool texture_compat{true};       // AljibaXC: the built-in compatibility pack wins over the pack (embedded_pack.hpp)
     std::string texture_pack_folder; // a pack used where it is instead of textures/<disc id>; empty: none
     bool unthrottled{};              // emulated time runs ahead of real time
     FrameRate frame_rate{FrameRate::Fps30};

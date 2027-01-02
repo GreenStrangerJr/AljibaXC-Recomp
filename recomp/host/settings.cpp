@@ -56,6 +56,8 @@ void clamp_all(Settings &s) {
     s.aspect = std::clamp(s.aspect, 0, 1);
     s.upscale_2d = std::clamp(s.upscale_2d, 0, 1);
     s.sharp_3d = std::clamp(s.sharp_3d, 0, 1);
+    s.texture_pack = std::clamp(s.texture_pack, 0, 1);
+    s.texture_compat = std::clamp(s.texture_compat, 0, 1);
     s.control_both = std::clamp(s.control_both, 0, 1);
     s.touch_controls = std::clamp(s.touch_controls, 0, 2);
     s.touch_vibration = std::clamp(s.touch_vibration, 0, 1);
@@ -118,6 +120,8 @@ bool load_settings() {
         else if (k == "aspect") s.aspect = n;
         else if (k == "upscale_2d") s.upscale_2d = n;
         else if (k == "sharp_3d") s.sharp_3d = n;
+        else if (k == "texture_pack") s.texture_pack = n;
+        else if (k == "texture_compat") s.texture_compat = n;
         else if (k == "control_both") s.control_both = n;
         else if (k == "touch_controls") s.touch_controls = n;
         else if (k == "touch_vibration") s.touch_vibration = n;
@@ -168,6 +172,8 @@ bool save_settings() {
         << "aspect=" << s.aspect << "            # 0 the PSP's shape, 1 stretched to the window\n"
         << "upscale_2d=" << s.upscale_2d << "        # 2D textures: 0 as they are, 1 MMPX\n"
         << "sharp_3d=" << s.sharp_3d << "          # 3D textures: 0 as the game filters them, 1 sharp\n"
+        << "texture_pack=" << s.texture_pack << "      # HD texture pack (gpu/textures/<disc ID>): 0 off, 1 on\n"
+        << "texture_compat=" << s.texture_compat << "    # with the pack: 1 the recomp's own textures (END GAME) win over it, 0 the pack's\n"
         << "[game]\n"
         << "wallpaper=" << s.wallpaper << " # WALLPAPER TYPE: 1-6 the game's, 7 black (0 = take the save's)\n"
         << "sotn_size=" << s.sotn_size << " # SOTN SIZE in FULL display size: 0 original, 1 4:3, 2 3:2\n"

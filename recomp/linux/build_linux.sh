@@ -238,7 +238,8 @@ elif [ $US_INCLUDED = 1 ]; then RELEASES="$EU_TEXT, $US_TEXT"; SAVE_FOLDER="ULES
 else RELEASES=$EU_TEXT; SAVE_FOLDER=ULES00841; fi
 sed -e "s|{{RELEASES}}|$RELEASES|g" -e "s|{{SAVE_FOLDER}}|$SAVE_FOLDER|g" "$ROOT/recomp/README_PORTABLE.txt" > "$DIST/README.txt"
 # game/: the player's disc image goes here (any name); saves/: the memory stick.
-mkdir -p "$DIST/game" "$DIST/saves"
+mkdir -p "$DIST/game" "$DIST/saves" "$DIST/textures"
+echo "Put an HD texture pack (PPSSPP format) here, in a folder named after your disc ID: ULES00841 (Europe), ULUS10277 (USA) or ULKS46155 (Korea), with the pack's textures.ini directly inside it. OPTIONS > EXTRA > TEXTURE PACK turns it on or off." > "$DIST/textures/PUT TEXTURE PACKS HERE.txt"
 echo "Put your disc image (.iso) of Castlevania: The Dracula X Chronicles ($RELEASES) in this folder. Any file name works." > "$DIST/game/PUT YOUR ISO HERE.txt"
 echo
 echo "== done: $DIST"

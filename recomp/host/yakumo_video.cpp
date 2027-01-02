@@ -102,7 +102,18 @@ YakumoVideo::YakumoVideo(psprecomp::Runtime &rt) : rt_(rt) {
     // The renderer's own files (shader pipeline cache, texture packs) in gpu/
     // next to the executable, beside settings.ini.
     aljibaxc::core::install::set_data_directory_override(app_dir() / "gpu");
+    // HD texture packs: textures/<disc ID> beside the program, made here so players
+    // need not make it (gpu/textures/<disc ID> is still read, for older installs).
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(app_dir() / "textures", ec);
+        aljibaxc::core::install::set_texture_packs_directory(app_dir() / "textures");
+    }
     renderer_ = std::make_unique<aljibaxc::core::gpu::VulkanRenderer>();
+    // EXTRA > TEXTURE PACK, read when the renderer starts: the pack is not
+    // opened only to be closed again by apply_settings().
+    aljibaxc::core::settings::current().texture_pack = settings().texture_pack != 0;
+    aljibaxc::core::settings::current().texture_compat = settings().texture_compat != 0;
     std::string error;
     if (!renderer_->initialize(aljibaxc::core::gpu::RendererConfig{"AljibaXC"}, error)) {
         std::fprintf(stderr, "[gpu] Vulkan renderer unavailable (%s): using the SOFTWARE renderer\n", error.c_str());
@@ -253,6 +264,10 @@ void set_sharp_program(bool on) { g_sharp_program = on && !std::getenv("ALJIBAXC
 static bool g_write_back_targets = false;
 void set_write_back_targets(bool on) { g_write_back_targets = on && !std::getenv("ALJIBAXC_NO_TARGET_WRITEBACK"); }
 
+void YakumoVideo::set_kept_texture(aljibaxc::core::gpu::KeptTexture kept) {
+    if (renderer_) renderer_->set_kept_texture(std::move(kept));
+}
+
 void YakumoVideo::apply_settings() {
     if (!ready_) return;
     const Settings &st = settings();
@@ -279,6 +294,9 @@ void YakumoVideo::apply_settings() {
         renderer_->set_aspect(st.aspect == 1 ? aljibaxc::core::settings::Aspect::Stretch : aljibaxc::core::settings::Aspect::Original);
     }
     aljibaxc::core::settings::current().sharp_3d = st.sharp_3d != 0;   // read per draw by the renderer
+    // EXTRA > TEXTURE PACK: a change reloads every texture at the next frame.
+    if (st.texture_pack != applied_pack_) { applied_pack_ = st.texture_pack; renderer_->set_texture_pack(st.texture_pack != 0); }
+    if (st.texture_compat != applied_compat_) { applied_compat_ = st.texture_compat; renderer_->set_texture_compat(st.texture_compat != 0); }
     aljibaxc::core::settings::current().sharp_all = g_sharp_program;
     // 2D TEXTURES SHARP is MMPX, made for DXC's 2D interface. Rondo of Blood's
     // picture is the PC Engine's pixel art (sharp_all): MMPX rounded it into a

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "ge_state.hpp"
+#include "kept_texture.hpp"
 
 #include <array>
 #include <chrono>
@@ -171,6 +172,12 @@ public:
     // textures (texture_pack.hpp). Takes effect from the next frame; off
     // draws exactly what no pack would.
     void set_texture_pack(bool enabled);
+    // AljibaXC: while the pack is on, the compatibility pack's rules win over
+    // it (embedded_pack.hpp). Takes effect from the next frame.
+    void set_texture_compat(bool enabled);
+    // AljibaXC: a texture the menus write words into (kept_texture.hpp): drawn as
+    // the game has it, never from the pack, while COMPATIBILITY is on.
+    void set_kept_texture(KeptTexture kept);
     // For the menu: "Off", "Not installed", or how many textures the pack has
     // and how many of them are on the GPU.
     [[nodiscard]] std::string texture_pack_status() const;
@@ -181,8 +188,9 @@ public:
     void hold_texture_pack(bool hold);
     [[nodiscard]] bool texture_pack_held() const;
     // The folder the pack is read from (texture_pack_import.hpp): the
-    // installed one, textures/<disc id> in the data directory, or the one the
-    // player uses in place or ALJIBAXC_TEXTURE_PACK names.
+    // installed one (AljibaXC: textures/<disc id> beside the program, else
+    // textures/<disc id> in the data directory), or the one the player uses in
+    // place or ALJIBAXC_TEXTURE_PACK names.
     [[nodiscard]] std::string texture_pack_folder() const;
     // textures/ in the data directory.
     [[nodiscard]] static std::filesystem::path textures_root();

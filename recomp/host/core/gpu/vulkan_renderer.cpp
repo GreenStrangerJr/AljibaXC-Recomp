@@ -1790,6 +1790,16 @@ struct VulkanRenderer::Impl {
     // is off or no pack is installed; turning the setting on or off takes
     // effect at the next begin_frame().
     std::unique_ptr<TexturePack> pack;
+    // AljibaXC: the compatibility pack (embedded_pack.hpp), looked in before
+    // `pack` and only while `pack` is open: its rules win over the player's.
+    std::unique_ptr<TexturePack> compat_pack;
+    bool compat_wanted{true};
+    bool compat_applied{true};
+    // AljibaXC: a texture the menus write words into (kept_texture.hpp): drawn as the
+    // game has it while COMPATIBILITY is on.
+    KeptTexture kept;
+    [[nodiscard]] std::shared_ptr<Replacement> find_replacement(
+        const GuestMemory &memory, const TextureState &state, std::uint16_t max_seen_v);
     std::unique_ptr<TextureDumper> dumper;
     ReplacementTextures replacements;
     bool pack_wanted{};
@@ -3035,7 +3045,9 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
             replacement_error)) {
         impl.replacements.set_sharp(impl.sharp_textures);
         impl.pack_wanted = player.texture_pack;
+        impl.compat_wanted = player.texture_compat;
         impl.pack_applied = !impl.pack_wanted;
+        impl.compat_applied = impl.compat_wanted;
         impl.apply_texture_pack();
     } else {
         std::cout << "[texpack] unavailable: " << replacement_error << "\n";
@@ -4505,7 +4517,7 @@ VulkanRenderer::Impl::Texture &VulkanRenderer::Impl::texture_for(const GuestMemo
             const std::uint16_t seen = update_max_seen_v(texture.max_seen_v, drawn_max_v(call), call.through);
             if (seen != texture.max_seen_v) {
                 texture.max_seen_v = seen;
-                texture.replacement = pack->find(memory, state, seen);
+                texture.replacement = find_replacement(memory, state, seen);
             }
         }
         return texture;
@@ -4608,7 +4620,7 @@ VulkanRenderer::Impl::Texture &VulkanRenderer::Impl::texture_for(const GuestMemo
     // The pack's hash reads the whole texture, so it is taken here, once per
     // upload, and never on the per-draw path above.
     if (texture_pack_trace()) std::cout << "[texpack] new texture 0x" << std::hex << state.address << std::dec << " " << state.width << "x" << state.height << (pack ? "" : " (no pack)") << "\n";
-    if (pack) texture.replacement = pack->find(memory, state, max_seen_v);
+    if (pack) texture.replacement = find_replacement(memory, state, max_seen_v);
     Texture &cached = textures.emplace(key, std::move(texture)).first->second;
     if (content != 0u) {
         if (textures_by_content.size() > 16384u) textures_by_content.clear();
@@ -4627,7 +4639,8 @@ VkDescriptorSet VulkanRenderer::Impl::texture_descriptor(
     if (edges != nullptr) *edges = texture.clear_edges;   // AljibaXC: a pack's image shows the same picture
     if (texture.replacement && pack) {
         // Until the image is decoded and on the GPU, the original is drawn.
-        if (const VkDescriptorSet replaced = replacements.descriptor(*texture.replacement, *pack, frames)) {
+        if (const VkDescriptorSet replaced =
+                replacements.descriptor(*texture.replacement, *texture.replacement->owner, frames)) {
             ++replaced_draws;
             return replaced;
         }
@@ -4736,10 +4749,36 @@ void VulkanRenderer::Impl::drop_ui_copies() {
     ui_copy_bytes = 0u;
 }
 
+std::shared_ptr<Replacement> VulkanRenderer::Impl::find_replacement(
+    const GuestMemory &memory, const TextureState &state, std::uint16_t max_seen_v) {
+    if (!pack) return nullptr;
+    if (compat_applied && !kept.probe.empty() && state.width == kept.width && state.height == kept.height) {
+        for (const std::uint32_t address : kept.addresses) {
+            if ((address & 0x0FFFFFF0u) != (state.address & 0x0FFFFFF0u)) continue;
+            const std::uint8_t *bytes = memory.raw_pointer(
+                (state.address & 0x0FFFFFF0u) + kept.probe_offset, static_cast<std::uint32_t>(kept.probe.size()));
+            if (bytes != nullptr && std::memcmp(bytes, kept.probe.data(), kept.probe.size()) == 0) {
+                if (texture_pack_trace())
+                    std::cout << "[texpack] 0x" << std::hex << state.address << std::dec << ": the menu's own texture, kept\n";
+                return nullptr;
+            }
+        }
+    }
+    if (compat_pack) {
+        // A rule of ours wins, an image or "keep the original" alike.
+        bool listed = false;
+        std::shared_ptr<Replacement> ours = compat_pack->find(memory, state, max_seen_v, &listed);
+        if (listed) return ours;
+    }
+    return pack->find(memory, state, max_seen_v);
+}
+
 void VulkanRenderer::Impl::apply_texture_pack() {
     const bool wanted = pack_wanted && !pack_held;
-    if (pack_applied == wanted && !pack_reload) return;
+    // The compatibility pack matters only beside an open pack.
+    if (pack_applied == wanted && (compat_applied == compat_wanted || !wanted) && !pack_reload) return;
     pack_applied = wanted;
+    compat_applied = compat_wanted;
     pack_reload = false;
     // Every cached texture is dropped, so the next draws decode the originals
     // again and, with the pack on, look them up in it. Off draws exactly what
@@ -4757,6 +4796,7 @@ void VulkanRenderer::Impl::apply_texture_pack() {
     ++textures_erased;
     list_texture_keys.clear();
     last_texture = nullptr;
+    compat_pack.reset();
     pack.reset();
     pack_status.clear();
     if (!wanted) {
@@ -4766,8 +4806,8 @@ void VulkanRenderer::Impl::apply_texture_pack() {
     // ALJIBAXC_TEXTURE_PACK may name the folder, or the player may use a pack
     // where it is; otherwise the pack lives in textures/<disc id>/ in the
     // per-user data directory (texture_pack_import.hpp).
-    pack_location = texture_pack_location(
-        VulkanRenderer::textures_root(), install::disc_id(), settings::current().texture_pack_folder);
+    pack_location = texture_pack_location(VulkanRenderer::textures_root(), install::disc_id(),
+        settings::current().texture_pack_folder, install::texture_packs_directory());
     const std::filesystem::path &folder = pack_location.folder;
     std::string error;
     pack = TexturePack::open(folder, install::disc_id(), error);
@@ -4784,6 +4824,21 @@ void VulkanRenderer::Impl::apply_texture_pack() {
     }
     pack_status = std::to_string(pack->entry_count()) + " textures";
     std::cout << "[texpack] " << pack->entry_count() << " textures from " << path_to_utf8(folder) << "\n";
+    // AljibaXC: the compatibility pack, built in; ALJIBAXC_TEXTURE_COMPAT=<folder>
+    // uses a folder instead (for making it: no rebuild between tries).
+    if (!compat_wanted) {
+        std::cout << "[texpack] compatibility pack: off\n";
+        return;
+    }
+    std::string compat_error;
+    if (const std::filesystem::path override_folder = environment_path("ALJIBAXC_TEXTURE_COMPAT"); !override_folder.empty())
+        compat_pack = TexturePack::open(override_folder, install::disc_id(), compat_error);
+    else
+        compat_pack = TexturePack::open_embedded(kCompatPackFiles, kCompatPackFileCount, "compatibility pack", compat_error);
+    if (compat_pack)
+        std::cout << "[texpack] compatibility pack: " << compat_pack->entry_count() << " textures, ahead of the pack\n";
+    else
+        std::cout << "[texpack] compatibility pack: none (" << compat_error << ")\n";
 }
 
 namespace {
@@ -6380,6 +6435,21 @@ void VulkanRenderer::set_texture_pack(bool enabled) {
     if (impl_) impl_->pack_wanted = enabled;
 }
 
+void VulkanRenderer::set_kept_texture(KeptTexture kept) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
+    if (!impl_) return;
+    // Every texture is looked up again at the next begin_frame() (only when the texture
+    // or its copies change: entering the title menu, a language).
+    impl_->kept = std::move(kept);
+    if (impl_->pack_wanted && impl_->compat_wanted) impl_->pack_reload = true;
+}
+
+void VulkanRenderer::set_texture_compat(bool enabled) {
+    if (impl_) impl_->drain_worker();   // render worker: its draws are recorded first
+    // Applied at the next begin_frame(), as set_texture_pack().
+    if (impl_) impl_->compat_wanted = enabled;
+}
+
 std::string VulkanRenderer::texture_pack_status() const {
     if (!impl_) return {};
     const Impl &impl = *impl_;
@@ -6410,7 +6480,7 @@ std::filesystem::path VulkanRenderer::textures_root() {
 
 std::string VulkanRenderer::texture_pack_folder() const {
     const std::string in_place = settings::current().texture_pack_folder;
-    return install::path_to_utf8(texture_pack_location(textures_root(), install::disc_id(), in_place).folder);
+    return install::path_to_utf8(texture_pack_location(textures_root(), install::disc_id(), in_place, install::texture_packs_directory()).folder);
 }
 
 void VulkanRenderer::set_sharp_textures(bool sharp) {

@@ -23,6 +23,8 @@ struct Settings {
     int aspect = 0;            // 0 the PSP's shape (black bars), 1 stretched to the window
     int upscale_2d = 0;        // 2D textures at high render resolutions: 0 as they are, 1 MMPX (smoothed pixel art)
     int sharp_3d = 0;          // 3D textures: 0 as the game filters them, 1 sharp (each texel kept square, edges smoothed)
+    int texture_pack = 1;      // EXTRA > TEXTURE PACK > HD PACK: draw an installed HD texture pack (gpu/textures/<disc ID>)
+    int texture_compat = 1;    // ... COMPATIBILITY: our own pack (what only the recomp draws, as END GAME) wins over it
     // Game options kept here instead of in the save file (the save keeps the
     // game's own value, so saves stay valid on a PSP and other emulators).
     int wallpaper = 0;           // WALLPAPER TYPE 1-6 (the game's) or 7 (black); 0: not chosen yet (the save's is adopted)

@@ -159,7 +159,7 @@ Settings, including 30 / 60 fps, are in the game's **OPTIONS** and in
 |---|---|
 | `saves/PSP/SAVEDATA/<disc ID>` | saves (copy a real PSP's saves here) |
 | `save-backups/auto` | the last five saves, the highest number is the newest |
-| `gpu/textures/<disc ID>` | HD texture pack (PPSSPP format) |
+| `textures/<disc ID>` | HD texture pack (PPSSPP format): the folder named after your disc ID (ULES00841, ULUS10277 or ULKS46155) with its `textures.ini` inside. OPTIONS > EXTRA > TEXTURE PACK turns it on or off. `gpu/textures/<disc ID>` still works. |
 | `captures/` | debug captures: screenshots, frame dumps, bug reports |
 
 ## Known issues

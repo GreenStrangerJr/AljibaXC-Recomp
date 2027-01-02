@@ -6,6 +6,7 @@
 // Adapted for AljibaXC (a recompilation of The Dracula X Chronicles): changes are marked "AljibaXC:".
 #pragma once
 
+#include "embedded_pack.hpp"
 #include "ge_state.hpp"
 
 #include <atomic>
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <istream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -46,6 +48,8 @@ namespace aljibaxc::core::gpu {
 
 enum class ReplacementFilter : std::uint8_t { Auto, Nearest, Linear };
 
+class TexturePack;
+
 // One image file of a pack. Every texture whose key leads to the same file
 // shares one of these, and so one GPU image.
 struct Replacement {
@@ -59,6 +63,12 @@ struct Replacement {
 
     std::filesystem::path file; // absolute
     std::string name;           // as the pack names it, for messages
+    // AljibaXC: the pack that found it, which decodes it (the renderer may have
+    // the compatibility pack open beside the player's).
+    TexturePack *owner{};
+    // AljibaXC: the image's bytes, for a pack built into the program; else null.
+    const std::uint8_t *embedded{};
+    std::size_t embedded_size{};
     ReplacementFilter filter{ReplacementFilter::Auto};
     // [hashranges] let a pack replace only the top-left covered_width x
     // covered_height texels of a texture_width x texture_height texture; the
@@ -140,6 +150,10 @@ public:
     // `directory`. Returns null with `error` set when there is no usable pack.
     static std::unique_ptr<TexturePack> open(
         const std::filesystem::path &directory, const std::string &game_id, std::string &error);
+    // AljibaXC: a pack built into the program (embedded_pack.hpp), from its
+    // textures.ini and the images it names. `label` names it in messages.
+    static std::unique_ptr<TexturePack> open_embedded(
+        const EmbeddedFile *files, std::size_t count, const std::string &label, std::string &error);
     // Reads a pack as open() does, without starting anything. False with
     // `error` set when open() would refuse it.
     static bool inspect(
@@ -150,8 +164,11 @@ public:
 
     // Hashes `texture` and finds its replacement: null when the pack has none
     // or says to leave the texture alone. Hashing reads the whole texture, so
-    // call it once per texture upload, never per draw.
-    std::shared_ptr<Replacement> find(const GuestMemory &memory, const TextureState &texture, std::uint16_t max_seen_v);
+    // call it once per texture upload, never per draw. AljibaXC: `listed`, when
+    // given, is set when the pack has a rule for the texture (an image, or
+    // "keep the original").
+    std::shared_ptr<Replacement> find(
+        const GuestMemory &memory, const TextureState &texture, std::uint16_t max_seen_v, bool *listed = nullptr);
 
     // Starts decoding an Unloaded replacement on a loader thread. Only the
     // renderer's thread calls this and consumed().
@@ -175,6 +192,7 @@ private:
         }
     };
     bool load_ini(const std::filesystem::path &file, bool is_override, std::string &error);
+    bool load_ini(std::istream &file, const std::string &label, bool is_override, std::string &error);
     void scan_hash_named_files();
     // The pack's rule for a key, trying the wildcard forms the format allows
     // in its order; null when there is none.
@@ -193,6 +211,8 @@ private:
     std::unordered_map<TexturePackKey, ReplacementFilter, KeyHash> filters_;
     // One Replacement per file name.
     std::unordered_map<std::string, std::shared_ptr<Replacement>> files_;
+    // AljibaXC: a built-in pack's files by lower-case name; empty for a folder.
+    std::unordered_map<std::string, std::pair<const std::uint8_t *, std::size_t>> embedded_;
     // Lower-case relative path -> path on disk, filled on the first name that
     // does not open as written: packs made on Windows do not always match
     // their files' case, and Linux file systems care.

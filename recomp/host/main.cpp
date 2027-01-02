@@ -773,9 +773,10 @@ static int run_host(int argc, char **argv) {
     }
     // Recording during a replay (--replay-until) holds the replayed part too.
     if (!record_path.empty() && (replay_path.empty() || !replay_until.empty()) && !input_record_start(record_path)) return 2;
-    // The disc image: --iso, else the first .iso in the "game" folder next to the
-    // executable (any name), else the one remembered in settings.ini, else a .iso
-    // next to the executable (older portable folders). Remembered once found.
+    // The disc image: --iso, else the one last used if it is still in the "game"
+    // folder next to the executable, else the first .iso there (any name), else the
+    // one last used elsewhere, else a .iso next to the executable (older portable
+    // folders). Remembered in settings.ini once it is found and supported.
     // Android: else the player picks one (copied into the app's game folder); a disc
     // image that cannot be used asks Choose .iso (its copy is removed, another is
     // picked) or Close.
@@ -806,6 +807,10 @@ static int run_host(int argc, char **argv) {
                                                    dir.string().c_str(), found[0].filename().string().c_str());
                 return found.empty() ? std::string() : found[0].string();
             };
+            // Several in the folder: the last one used, not the first by name.
+            if (cfg.iso_path.empty() && usable(settings().iso_path) &&
+                std::filesystem::equivalent(std::filesystem::path(settings().iso_path).parent_path(), game_dir, ec))
+                cfg.iso_path = settings().iso_path;
             if (cfg.iso_path.empty()) cfg.iso_path = first_iso(game_dir);
             if (cfg.iso_path.empty() && usable(settings().iso_path)) cfg.iso_path = settings().iso_path;
             if (cfg.iso_path.empty()) cfg.iso_path = first_iso(app_dir());
@@ -965,6 +970,7 @@ static int run_host(int argc, char **argv) {
                 SDL_Window *window = static_cast<SDL_Window *>(video->window());
                 svc.apply_display = [platform] { platform->apply_display_settings(); };
                 svc.apply_video = [video] { video->apply_settings(); };
+                svc.kept_texture = [video](aljibaxc::core::gpu::KeptTexture kept) { video->set_kept_texture(std::move(kept)); };
 #ifndef __ANDROID__   // Android: the system's folder picker (android_saves)
                 svc.pick_folder = [window](int action) {
                     SDL_ShowOpenFolderDialog(

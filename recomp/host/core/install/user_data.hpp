@@ -42,6 +42,10 @@ struct DataDirectory {
 // Command-line choices, made before the first call below.
 void set_data_directory_override(std::filesystem::path directory); // --data-dir
 void set_portable_requested();                                     // --portable
+// AljibaXC: the "textures" folder beside the program, where players put packs as
+// textures/<disc id>; looked in before <data directory>/textures. Empty: none.
+void set_texture_packs_directory(std::filesystem::path directory);
+[[nodiscard]] const std::filesystem::path &texture_packs_directory();
 
 // The data directory for this run, decided once and then kept.
 [[nodiscard]] const DataDirectory &data_directory();

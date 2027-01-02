@@ -514,14 +514,17 @@ elseif ($Aot -and $UsIncluded) { $releaseText = "$euText, $usText"; $saveFolder 
 else { $releaseText = $euText; $saveFolder = "ULES00841" }
 $readme = [IO.File]::ReadAllText((Join-Path $Root "recomp\README_PORTABLE.txt")).Replace("{{RELEASES}}", $releaseText).Replace("{{SAVE_FOLDER}}", $saveFolder)
 [IO.File]::WriteAllText((Join-Path $dist "README.txt"), $readme)
-# game\: the player's disc image goes here (any name); saves\: the memory stick.
-New-Item -ItemType Directory -Force (Join-Path $dist "game"), (Join-Path $dist "saves") | Out-Null
+# game\: the player's disc image goes here (any name); saves\: the memory stick;
+# textures\: HD texture packs, textures\<disc ID>.
+New-Item -ItemType Directory -Force (Join-Path $dist "game"), (Join-Path $dist "saves"), (Join-Path $dist "textures") | Out-Null
+Set-Content -Path (Join-Path $dist "textures\PUT TEXTURE PACKS HERE.txt") -Value 'Put an HD texture pack (PPSSPP format) here, in a folder named after your disc ID: ULES00841 (Europe), ULUS10277 (USA) or ULKS46155 (Korea), with the pack''s textures.ini directly inside it. OPTIONS > EXTRA > TEXTURE PACK turns it on or off.'
 Set-Content -Path (Join-Path $dist "game\PUT YOUR ISO HERE.txt") -Value "Put your disc image (.iso) of Castlevania: The Dracula X Chronicles ($releaseText) in this folder. Any file name works."
 # The portable folder in the project too (dist\AljibaXC or dist\AljibaXC-US; settings, saves and captures there are kept).
 $projDist = Join-Path $Root "dist\$distName"
-New-Item -ItemType Directory -Force $projDist, (Join-Path $projDist "game"), (Join-Path $projDist "saves") | Out-Null
+New-Item -ItemType Directory -Force $projDist, (Join-Path $projDist "game"), (Join-Path $projDist "saves"), (Join-Path $projDist "textures") | Out-Null
 Get-ChildItem $dist -File | Copy-Item -Destination $projDist -Force
 Copy-Item (Join-Path $dist "game\PUT YOUR ISO HERE.txt") (Join-Path $projDist "game") -Force
+Copy-Item (Join-Path $dist "textures\PUT TEXTURE PACKS HERE.txt") (Join-Path $projDist "textures") -Force
 $dist = $projDist
 Write-Host "portable folder: $dist (copy it anywhere; put your disc image into its game folder, then start AljibaXC.exe)"
 

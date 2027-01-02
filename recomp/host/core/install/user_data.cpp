@@ -83,6 +83,21 @@ void set_data_directory_override(std::filesystem::path directory) {
     command_line_directory() = std::move(directory);
 }
 
+namespace {
+std::filesystem::path &texture_packs_folder() {
+    static std::filesystem::path directory;
+    return directory;
+}
+} // namespace
+
+void set_texture_packs_directory(std::filesystem::path directory) {
+    texture_packs_folder() = std::move(directory);
+}
+
+const std::filesystem::path &texture_packs_directory() {
+    return texture_packs_folder();
+}
+
 void set_portable_requested() {
     portable_requested() = true;
 }

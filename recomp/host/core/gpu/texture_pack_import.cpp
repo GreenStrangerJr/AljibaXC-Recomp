@@ -204,8 +204,8 @@ std::string friendly(const std::string &error) {
 
 } // namespace
 
-TexturePackLocation texture_pack_location(
-    const fs::path &textures_root, const std::string &game_id, const std::string &in_place) {
+TexturePackLocation texture_pack_location(const fs::path &textures_root, const std::string &game_id,
+    const std::string &in_place, const fs::path &players_root) {
     if (const std::optional<std::string> variable = environment_utf8("ALJIBAXC_TEXTURE_PACK")) {
         const std::string &value = *variable;
         const std::string l = lower(value);
@@ -214,6 +214,14 @@ TexturePackLocation texture_pack_location(
             return {path_from_utf8(value), TexturePackLocation::Source::Variable};
     }
     if (!in_place.empty()) return {path_from_utf8(in_place), TexturePackLocation::Source::InPlace};
+    if (!players_root.empty()) {
+        std::error_code ec;
+        const fs::path players = players_root / game_id;
+        if (fs::is_directory(players, ec)) return {players, TexturePackLocation::Source::Installed};
+        const fs::path older = textures_root / game_id;
+        if (fs::is_directory(older, ec)) return {older, TexturePackLocation::Source::Installed};
+        return {players, TexturePackLocation::Source::Installed};
+    }
     return {textures_root / game_id, TexturePackLocation::Source::Installed};
 }
 

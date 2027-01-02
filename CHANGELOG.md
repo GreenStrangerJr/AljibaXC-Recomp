@@ -6,6 +6,12 @@ from there each larger update raises the number by 0.01 (1.01, 1.02, ...).
 
 ## [Unreleased]
 
+**NEW:**
+
+- OPTIONS > EXTRA > TEXTURE PACK: turn the HD pack on or off, and COMPATIBILITY keeps the recomp's own textures ahead of it.
+- HD texture packs go in the new `textures` folder beside the program, named after the disc ID (the old `gpu/textures` still works).
+- With an HD pack and COMPATIBILITY on, the title menu keeps the game's own letters, so END GAME shows.
+
 ## [1.04] - 2026-12-26
 
 **NEW:**

@@ -80,13 +80,14 @@ $name = if ($Region -eq "All") { "AljibaXC-$version-windows-x64" } else { "Aljib
 $stageRoot = Join-Path $Out "stage"
 $stage = Join-Path $stageRoot $name
 if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
-New-Item -ItemType Directory -Force $stage, (Join-Path $stage "game"), (Join-Path $stage "saves"), (Join-Path $stage "licenses\third-party") | Out-Null
+New-Item -ItemType Directory -Force $stage, (Join-Path $stage "game"), (Join-Path $stage "saves"), (Join-Path $stage "textures"), (Join-Path $stage "licenses\third-party") | Out-Null
 Copy-Item $exe $stage
 Get-ChildItem (Join-Path $dist "*.dll") | Copy-Item -Destination $stage
 Get-ChildItem (Join-Path $stage "*.dll") | ForEach-Object { Remove-VcpkgBuildPath $_.FullName }
 Copy-Item (Join-Path $dist "README.txt") $stage
 Copy-Item (Join-Path $Root "recomplauncher.json") $stage          # for RecompLauncher
 Set-Content -Path (Join-Path $stage "game\PUT YOUR ISO HERE.txt") -Value "Put your disc image (.iso) of Castlevania: The Dracula X Chronicles ($releaseText) in this folder. Any file name works."
+Set-Content -Path (Join-Path $stage "textures\PUT TEXTURE PACKS HERE.txt") -Value 'Put an HD texture pack (PPSSPP format) here, in a folder named after your disc ID: ULES00841 (Europe), ULUS10277 (USA) or ULKS46155 (Korea), with the pack''s textures.ini directly inside it. OPTIONS > EXTRA > TEXTURE PACK turns it on or off.'
 Set-Content -Path (Join-Path $stage "saves\SAVES GO HERE.txt") -Value "Your saves are kept here (PSP\SAVEDATA\$saveFolder). Saves from a real PSP can be copied in."
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $stage "LICENSE.txt")
 Copy-Item (Join-Path $Root "CREDITS.md") (Join-Path $stage "licenses\CREDITS.md")
